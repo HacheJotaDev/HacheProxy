@@ -93,7 +93,13 @@ class CatalogService:
                     cost_is_final_resale=rp.cost_is_final_resale,
                     min_quantity=rp.min_quantity,
                     max_quantity=rp.max_quantity,
-                    available=rp.available and rp.state in (None, "active"),
+                    available=(
+                        rp.available
+                        and rp.state in (None, "active")
+                        # v1.2.0 — campo oficial botShelf: los productos
+                        # fuera del estante del bot no se venden aquí.
+                        and rp.bot_shelf
+                    ),
                     enabled=False,  # nuevos productos: requieren aprobación del admin
                     meta={"raw_first_seen": rp.raw if isinstance(rp.raw, dict) else {}},
                     last_synced_at=now,
@@ -111,7 +117,11 @@ class CatalogService:
                 row.cost_is_final_resale = rp.cost_is_final_resale
                 row.min_quantity = rp.min_quantity
                 row.max_quantity = rp.max_quantity
-                row.available = rp.available and rp.state in (None, "active")
+                row.available = (
+                    rp.available
+                    and rp.state in (None, "active")
+                    and rp.bot_shelf
+                )
                 row.last_synced_at = now
                 updated += 1
         # Productos que ya no aparecen en el proveedor: marcados no disponibles

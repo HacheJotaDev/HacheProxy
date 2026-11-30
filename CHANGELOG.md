@@ -2,6 +2,105 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.2.0] — 2026-11-30
+
+Preparación integral para el lanzamiento comercial. Auditoría EXHAUSTIVA
+contra la documentación oficial de ambos proveedores (con sondas reales de
+solo lectura, sin claves) que resolvió definitivamente los 403/404 y
+descubrió y corrigió desalineaciones de dinero e idempotencia. Suite:
+**132 → 153 pruebas** (sin eliminar ninguna; 1 aserción reescrita a la
+realidad de la API y 2 adaptadas al nuevo diagnóstico).
+
+### Resuelto definitivamente: 403 y 404 de NOWPayments (evidencia real)
+- **404 «Endpoint not found» (dos causas, ambas corregidas)**: sondas reales
+  contra ambos hosts confirmaron que `GET /v1/merchant/crypto-currencies` NO
+  existe (la ruta oficial es **`GET /v1/merchant/coins`** — era el 404 del
+  botón «Probar credenciales») y que **`GET /v1/invoice/{id}` NO existe** (el
+  cliente lo usaba como vía de verificación). Fuentes: artículo oficial
+  «API and endpoint description» (nowpayments.zendesk.com) + colección
+  oficial de Postman + verificación directa (401/403 = existe protegido;
+  404 = no existe).
+- **403 «Invalid api key»**: la correspondencia clave↔entorno se diagnostica
+  ahora con sondeo real: «Probar credenciales» prueba la misma clave contra
+  sandbox Y producción (GET de solo lectura) y da la recomendación exacta
+  («la clave NO funciona contra sandbox pero SÍ contra producción: pon
+  NOWPAYMENTS_SANDBOX=false») sin exponer jamás la clave.
+- **Verificación fiel a la API real**: el IPN asocia el `payment_id` al pago
+  antes de verificar; la verificación usa exclusivamente `GET /payment/{id}`
+  (endpoint real). El mock ya no implementa el endpoint fantasma: la suite
+  ahora ejercita los flujos que existen de verdad.
+
+### Añadido: operación comercial SIN dominio (PUBLIC_BASE_URL opcional)
+- **Pagos directos (`POST /v1/payment`, endpoint oficial)**: sin
+  PUBLIC_BASE_URL (sin dominio público no hay IPN y una factura alojada
+  jamás revelaría su payment_id), el bot emite un pago directo con dirección
+  fija e importe exacto, elegible en la moneda que el cliente escoge.
+  Devuelve `payment_id` consultable: **la conciliación funciona sin dominio
+  ni webhooks** (botón «Verificar pago» + conciliador periódico, incluida la
+  recuperación tras reinicios). «Moneda automática» se oculta y se exige
+  moneda explícita en ese modo (`CurrencyRequiredError` con teclado de
+  reintento). Con dominio: facturas alojadas + IPN firmado como hasta ahora.
+- HTTPS solo exigido si se configura PUBLIC_BASE_URL (requisito de los
+  webhooks de NOWPayments); documentado en `.env.example`.
+
+### Corregido (auditoría contra la spec oficial de HProxy)
+- **Deriva de costo contra el precio CORRECTO**: la comprobación de deriva en
+  aprovisionamiento pedía la cotización CON la cabecera del cliente final —
+  según la spec oficial eso devuelve NUESTRA lista minorista, no el costo
+  acordado del socio. Ahora se consulta SIN cabecera (costo real) y el cargo
+  contable usa `chargeCents` (cargo real al monedero) con preferencia sobre
+  `amountCents`.
+- **Idempotencia del crédito del cliente**: un reintento de
+  `PUT /customer/credit` con el mismo `request_id` responde 409
+  `already_applied` (= ya aplicado, éxito según la spec) y antes se
+  interpretaba como error y mandaba el pedido a revisión. Ahora es éxito
+  idempotente.
+- **Vocabulario público de estados del proveedor**: `underpaid` avisa sin
+  bloquear; `review`/`refunded` van a revisión; `price_changed` (409, nada
+  cobrado) detiene con re-cotización; familia 402 completa
+  (`insufficient_balance`, `key_spend_cap_reached`…); eliminado el código
+  inventado `ip_not_allowed`.
+- **Alineación de esquemas oficiales**: `unitPriceCents`,
+  `dataGbTotal/dataGbRemaining`, formas `gateway_gb|gateway_time|addresses|
+  addresses_mobile`, `minQuantity/maxQuantity` y `allowedQuantities`
+  (mín/máx se ajustan a los packs reales).
+
+### Añadido: puertas comerciales y separación demo/comercial
+- **`botShelf` (campo oficial)**: los productos fuera del estante del bot de
+  Telegram no se venden aquí (el sincronizador los marca no disponibles).
+- **Cotización live OBLIGATORIA en modo live**: si el proveedor no cotiza, no
+  se vende — nunca se cae al costo sincronizado (posiblemente obsoleto o
+  demo) mientras el proveedor está caído.
+- **Pre-vuelo comercial al activar el gate (producción)**: activar
+  `LIVE_ORDERS_ENABLED` exige pasar comprobaciones de SOLO LECTURA:
+  pasarela autenticada (ruta oficial), clave de HProxy verificada en vivo
+  (`GET /me` con scopes) y modo live. Si algo falla, el gate no se activa y
+  se muestran los bloqueos.
+- **Etiquetas demo/comercial**: catálogo DEMO señalado en pantalla cuando el
+  proveedor está simulado; mantenimiento distingue saldo SIMULADO del saldo
+  COMERCIAL (y muestra el entorno NOWPayments con su URL).
+- **«Probar credenciales» corregido y ampliado**: ruta oficial
+  `/merchant/coins`, sondeo de ambos entornos con recomendación, HProxy con
+  `GET /me` (scopes `buy`/`act_as_reseller_customer` + saldo comercial),
+  incluso con el proveedor en modo mock si hay clave real configurada.
+  Nunca se muestran valores de claves.
+- **Informe y requisitos**: `docs/lanzamiento-comercial.md` ampliado con la
+  auditoría oficial (sección 5) y los requisitos actualizados (dominio
+  opcional); informe de entrega `docs/informe-v1.2.0.md`.
+
+### Validación
+- Suite: 153 passed + 1 skipped (0 errores). Las 132 de v1.1.1 se mantienen;
+  21 regresiones nuevas cubren: pago directo sin dominio (flujo completo +
+  recuperación por conciliador), moneda obligatoria sin dominio, botShelf,
+  pre-vuelo del gate (bloqueo y paso), cotización live obligatoria,
+  pantallas demo/comercial, sondeo de ambos entornos con recomendación, y 12
+  unidades del cliente HProxy contra los esquemas oficiales (transportes
+  simulados, sin red) + precisión monetaria (HALF_UP, absorción de
+  comisiones).
+- Sin migraciones ni cambios de esquema: `scripts/update.sh` compatible.
+- `.env`, `NOWPAYMENTS_IPN_SECRET`, PostgreSQL, claves de cifrado y
+  volúmenes: sin cambios.
+
 ## [1.1.1] — 2026-11-30
 
 Investigación y corrección del incidente real «**NOWPayments 403 en

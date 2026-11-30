@@ -46,7 +46,7 @@ from app.db.models import Product
 from app.logging_setup import get_logger
 from app.services.orders import LimitsExceeded, OrderError, QuantityError
 from app.services.pricing import BelowMinProfit, PricingError
-from app.services.payments import MinAmountError, PaymentAuthError, PaymentError
+from app.services.payments import CurrencyRequiredError, MinAmountError, PaymentAuthError, PaymentError
 
 logger = get_logger(__name__)
 
@@ -84,7 +84,17 @@ async def show_categories(call: CallbackQuery, bundle, user, state: FSMContext):
         )
         await call.answer()
         return
-    await safe_edit(call.message, "<b>🛒 Comprar proxies</b>\n\nElige una categoría:", categories_keyboard(categories))
+    # v1.2.0: con proveedor simulado, el catálogo es DEMO y no se vende como real
+    demo_note = (
+        "\n\n🧪 <i>Catálogo DEMO (proveedor simulado): nada de aquí se vende en "
+        "producción real.</i>"
+        if bundle.settings.hproxy_api_mode == "mock" else ""
+    )
+    await safe_edit(
+        call.message,
+        "<b>🛒 Comprar proxies</b>\n\nElige una categoría:" + demo_note,
+        categories_keyboard(categories),
+    )
     await call.answer()
 
 
@@ -352,12 +362,21 @@ async def accept_terms(call: CallbackQuery, callback_data: ConfCB, bundle, user,
 
     currencies = await bundle.settings_svc.get_enabled_currencies()
     if currencies:
+        # v1.2.0: sin PUBLIC_BASE_URL no hay IPN; el pago se hace a una
+        # dirección directa y exige moneda explícita (sin «auto»).
+        has_public_url = bool(bundle.settings.public_base_url)
         await state.set_state(PurchaseStates.waiting_currency)
         await safe_edit(
             call.message,
-            "<b>💱 Criptomoneda de pago</b>\n\nElige con qué moneda pagarás. También "
-            "puedes dejar que se determine al abrir la factura.",
-            currency_keyboard(product.id, currencies),
+            "<b>💱 Criptomoneda de pago</b>\n\n" + (
+                "Elige con qué moneda pagarás. También puedes dejar que se "
+                "determine al abrir la factura."
+                if has_public_url
+                else "Elige con qué moneda pagarás. Al no haber dominio "
+                     "público configurado, el pago se hace a una dirección "
+                     "fija y hay que elegir moneda."
+            ),
+            currency_keyboard(product.id, currencies, allow_auto=has_public_url),
         )
         await call.answer()
         return
@@ -415,11 +434,27 @@ async def _create_order_and_invoice(
         # v1.1: antes este aviso dejaba la compra sin salida posible; ahora
         # vuelve a mostrarse la selección de moneda para elegir otra.
         currencies = await bundle.settings_svc.get_enabled_currencies()
+        has_public_url = bool(bundle.settings.public_base_url)
+        suffix = (
+            "Puedes elegir otra criptomoneda o dejar que se determine al abrir la factura:"
+            if has_public_url
+            else "Puedes elegir otra criptomoneda o aumentar la cantidad:"
+        )
         await safe_edit(
             call.message,
-            f"ℹ️ {esc(str(exc))}\n\nPuedes elegir otra criptomoneda o dejar que "
-            "se determine al abrir la factura:",
-            currency_keyboard(int(sel["product_id"]), currencies) if currencies else back_home(),
+            f"ℹ️ {esc(str(exc))}\n\n{suffix}",
+            currency_keyboard(int(sel["product_id"]), currencies, allow_auto=has_public_url) if currencies else back_home(),
+        )
+        await call.answer()
+        return
+    except CurrencyRequiredError as exc:
+        # v1.2.0: sin PUBLIC_BASE_URL no hay IPN: pago directo con dirección
+        # fija y moneda explícita obligatoria (no existe «auto»).
+        currencies = await bundle.settings_svc.get_enabled_currencies()
+        await safe_edit(
+            call.message,
+            f"ℹ️ {esc(str(exc))}",
+            currency_keyboard(int(sel["product_id"]), currencies, allow_auto=False) if currencies else back_home(),
         )
         await call.answer()
         return
@@ -525,6 +560,11 @@ async def check_payment(call: CallbackQuery, callback_data: PayCB, bundle, user)
         "cancelled": "ℹ️ El pago expiró o falló. Puedes crear un pedido nuevo.",
         "refunded": "↩️ Pago reembolsado.",
         "sin_factura": "ℹ️ Este pedido no tiene factura asociada.",
+        # v1.2.0: factura alojada aún sin pago iniciado (GET /invoice/{id} no
+        # existe en la API real; el payment_id llega por IPN al elegir moneda).
+        "sin_payment_id": "⏳ Todavía no consta actividad de pago. Si ya pagaste, "
+                          "inténtalo de nuevo en unos minutos: la actualización "
+                          "llega en cuanto el proveedor detecta la transacción.",
         "error_verificacion": "⚠️ No se pudo verificar ahora; inténtalo más tarde.",
     }.get(outcome, f"Estado actual: {esc(order.status)}")
     await safe_edit(

@@ -1,10 +1,10 @@
-# HacheProxy — v1.1.1
+# HacheProxy — v1.2.0
 
 Bot profesional de **Telegram** para la comercialización legítima de proxies mediante un
 modelo de **reventa bajo demanda** (estilo dropshipping), con proveedor **HProxy** y
 pagos en criptomonedas vía **NOWPayments**.
 
-- Versión: 1.1.1 (ver `VERSION`)
+- Versión: 1.2.0 (ver `VERSION`)
 - Plataforma: Telegram (aiogram 3.x) · API interna: FastAPI
 - Base de datos: PostgreSQL (SQLAlchemy async + Alembic)
 - Sistema objetivo: Ubuntu 24.04 LTS · funcionamiento 24/7 con Docker Compose
@@ -55,7 +55,7 @@ Modelo de dinero (verificado en la documentación de HProxy):
 
 Cada pantalla tiene salida («‹ Volver» / «‹‹ Menú principal»), todo flujo con pasos se puede cancelar, `/cancel` corta cualquier operación y las funciones simuladas se identifican como tales.
 
-**Administrador** (`/admin`, solo `ADMIN_IDS`): 📊 Dashboard (ingresos hoy/7d/30d, bruto/neto, costos, comisiones) · 🚨 Incidencias (pedidos en revisión, tickets con Responder/Cerrar, reportes de abuso) · 🧮 Precios y recargos · 🗂 Catálogo (habilitar/recargo por producto) · 👥 Clientes (suspender con motivo / reactivar) · 🔧 Mantenimiento (LIVE_ORDERS, balance, sincronización, prueba de credenciales de solo lectura) · 📤 Exportar CSV · 📝 Auditoría
+**Administrador** (`/admin`, solo `ADMIN_IDS`): 📊 Dashboard (ingresos hoy/7d/30d, bruto/neto, costos, comisiones) · 🚨 Incidencias (pedidos en revisión, tickets con Responder/Cerrar, reportes de abuso) · 🧮 Precios y recargos · 🗂 Catálogo (habilitar/recargo por producto) · 👥 Clientes (suspender con motivo / reactivar) · 🔧 Mantenimiento (LIVE_ORDERS con pre-vuelo de solo lectura, balance simulado/comercial, sincronización, prueba de credenciales con sondeo de ambos entornos de NOWPayments y GET /me de HProxy) · 📤 Exportar CSV · 📝 Auditoría
 
 ---
 
@@ -66,7 +66,7 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 cp .env.example .env          # sin claves → modo mock completo (sin dinero real)
 python -m app.main            # API en :8000 + conciliador (bot deshabilitado sin BOT_TOKEN)
-pytest                        # 132 pruebas (1 omitida: PostgreSQL real)
+pytest                        # 153 pruebas (1 omitida: PostgreSQL real)
 ```
 
 Sin claves API todo funciona en **modo mock** (catálogo y facturas simuladas, claramente
@@ -92,7 +92,8 @@ Detalles en `docs/instalacion.md`. Consumo estimado: app ~120 MB + PostgreSQL ~2
 - Dinero **siempre** en céntimos enteros; `Decimal` para cálculos; nunca `float`.
 - Transiciones de estado atómicas (`UPDATE ... WHERE status=...`): pedidos simultáneos no duplican efectos.
 - IPN: firma HMAC-SHA512 oficial obligatoria + token en la ruta + deduplicación por hash.
-- El importe y estado del pago se **re-verifican contra la API** de NOWPayments antes de aprovisionar.
+- El importe y estado del pago se **re-verifican contra la API** de NOWPayments antes de aprovisionar (`GET /v1/payment/{id}`; los endpoints del cliente están verificados contra la documentación oficial).
+- **Funciona con o sin dominio**: sin `PUBLIC_BASE_URL` se emiten pagos directos (dirección fija + importe exacto) conciliables por consulta; con dominio HTTPS, facturas alojadas con página de pago + IPN firmado.
 - Pagos parciales → revisión humana; nunca se entregan productos por pagos incompletos.
 - Aprovisionamiento con `Idempotency-Key` estable: reintentos nunca cobran dos veces.
 - Deriva de precio: si el costo vigente supera la tolerancia, el pedido se detiene y pasa a revisión.

@@ -1,13 +1,23 @@
 """Cliente HTTP de NOWPayments (httpx) — API v1 oficial.
 
-Endpoints usados (documentación oficial https://nowpayments.io/api y referencia Postman):
-- POST /invoice            — crear factura (x-api-key)
-- GET  /invoice/{id}       — estado de la factura
+Endpoints usados (documentación oficial https://nowpayments.io/help/api,
+artículo «API and endpoint description» + colección oficial de Postman):
+- POST /invoice            — crear factura alojada (x-api-key)
+- POST /payment            — crear pago directo: devuelve payment_id + pay_address
 - GET  /payment/{id}       — estado del pago (fuente de verdad para verificación)
-- GET  /min-amount         — importe mínimo dinámico del par currency_from→currency_to
-- GET  /merchant/crypto-currencies — criptos habilitadas para la cuenta comercial
+- GET  /min-amount         — importe mínimo del par currency_from→currency_to
+- GET  /merchant/coins     — monedas habilitadas del comercio (sondeo read-only)
 
-Autenticación: header x-api-key. Sandbox: https://api-sandbox.nowpayments.io/v1.
+Verificado contra la API real (v1.2.0, sondas de solo lectura sin clave):
+- GET /v1/merchant/coins existe y exige clave (403 INVALID_API_KEY sin ella).
+- GET /v1/merchant/crypto-currencies NO existe (404 «Endpoint not found») —
+  fue la causa del 404 del botón «Probar credenciales».
+- GET /v1/invoice/{id} NO existe (404 en ambos entornos): el estado de una
+  factura alojada solo se conoce por IPN (payment_id) o por GET /payment/{id}.
+
+Autenticación: header x-api-key. Entornos SEPARADOS con claves propias:
+sandbox https://api-sandbox.nowpayments.io/v1 · producción
+https://api.nowpayments.io/v1 (una clave de un entorno no existe en el otro).
 """
 
 from __future__ import annotations
@@ -105,11 +115,44 @@ class NowPaymentsClient:
             raw=data,
         )
 
-    async def get_invoice(self, invoice_id: str) -> NpPayment:
-        data = await self._request("GET", f"/invoice/{invoice_id}")
+    async def create_payment(
+        self,
+        *,
+        price_amount: float,
+        price_currency: str = "usd",
+        pay_currency: str,
+        order_id: str,
+        order_description: str | None = None,
+        ipn_callback_url: str | None = None,
+        fixed_rate: bool = True,
+    ) -> NpPayment:
+        """POST /payment — pago directo (endpoint oficial).
+
+        A diferencia de la factura alojada, la respuesta incluye payment_id y
+        pay_address: el pago se puede verificar por consulta (GET /payment/{id})
+        SIN webhooks. Es el flujo usado cuando no hay PUBLIC_BASE_URL (sin
+        dominio público no hay IPN, y sin IPN una factura alojada nunca revela
+        su payment_id).
+        """
+        body: dict = {
+            "price_amount": float(price_amount),
+            "price_currency": price_currency,
+            "pay_currency": pay_currency,
+            "order_id": order_id,
+            "fixed_rate": fixed_rate,
+        }
+        if order_description:
+            body["order_description"] = order_description[:1024]
+        if ipn_callback_url:
+            body["ipn_callback_url"] = ipn_callback_url
+        data = await self._request("POST", "/payment", json_body=body)
+        pid = str(data.get("payment_id") or "")
+        if not pid:
+            raise NpError(f"Respuesta de creación de pago sin payment_id: {data}")
         return NpPayment(
-            invoice_id=str(data.get("id") or invoice_id),
-            payment_id=data.get("payment_id") and str(data["payment_id"]),
+            payment_id=pid,
+            invoice_id=data.get("invoice_id") and str(data["invoice_id"]),
+            payment_status=data.get("payment_status") or data.get("status"),
             status=data.get("status"),
             price_amount=data.get("price_amount"),
             price_currency=data.get("price_currency"),
@@ -120,6 +163,17 @@ class NowPaymentsClient:
             outcome_currency=data.get("outcome_currency"),
             order_id=data.get("order_id"),
             raw=data,
+        )
+
+    async def get_invoice(self, invoice_id: str) -> NpPayment:  # pragma: no cover
+        """ELIMINADO (v1.2.0): GET /v1/invoice/{id} no existe en la API real
+        (404 «Endpoint not found» en ambos entornos, verificado 2026-11-30).
+        El estado de una factura alojada se conoce por IPN (payment_id) y se
+        verifica con GET /payment/{payment_id}."""
+        raise NpError(
+            "NOWPayments: GET /invoice/{id} no existe en la API real (v1.2.0); "
+            "usa GET /payment/{payment_id}",
+            status_code=404,
         )
 
     async def get_payment(self, payment_id: str) -> NpPayment:
@@ -151,8 +205,33 @@ class NowPaymentsClient:
         return NpMinAmount(min_amount=float(min_amount), currency_from=currency_from, currency_to=currency_to)
 
     async def get_merchant_currencies(self) -> NpCurrencies:
-        data = await self._request("GET", "/merchant/crypto-currencies")
+        """GET /merchant/coins — monedas habilitadas del comercio.
+
+        v1.2.0: la ruta oficial es /merchant/coins (la anterior
+        /merchant/crypto-currencies responde 404 «Endpoint not found» en la
+        API real; fue la causa del 404 del botón «Probar credenciales»).
+        Respuesta oficial: {"currencies": [...]}.
+        """
+        data = await self._request("GET", "/merchant/coins")
         currencies = data.get("currencies") if isinstance(data, dict) else None
         if currencies is None and isinstance(data, list):
             currencies = data
         return NpCurrencies(currencies=[str(c) for c in (currencies or [])])
+
+    @classmethod
+    async def probe_auth(cls, api_key: str, base_url: str) -> dict:
+        """Sondeo de autenticación de SOLO LECTURA contra un entorno dado.
+
+        No crea facturas ni pagos: consulta GET /merchant/coins. Devuelve
+        {"ok": bool, "http_status": int|None, "error": str} para que el
+        diagnóstico pueda comparar ambos entornos con la misma clave y
+        detectar el desajuste clave↔entorno (la causa del 403).
+        """
+        probe = cls(api_key, base_url)
+        try:
+            await probe.get_merchant_currencies()
+            return {"ok": True, "http_status": 200, "error": ""}
+        except NpError as exc:
+            return {"ok": False, "http_status": exc.status_code, "error": str(exc)[:200]}
+        finally:
+            await probe.aclose()

@@ -141,17 +141,35 @@ class Settings(BaseSettings):
                 f"({self.nowpayments_base_url}): la clave API debe haberse generado en ese "
                 "mismo entorno, o la pasarela responderá 403 «Invalid api key»."
             )
+        # v1.2.0: PUBLIC_BASE_URL es OPCIONAL. Sin dominio público el bot
+        # emite pagos directos (POST /v1/payment, con payment_id consultable)
+        # y la conciliación funciona por consulta; sin IPN no se usan las
+        # facturas alojadas (su payment_id solo llega por webhook, porque
+        # GET /invoice/{id} no existe en la API real).
+        if self.public_base_url and not self.public_base_url.startswith("https://"):
+            problems.append(
+                "PUBLIC_BASE_URL configurado sin HTTPS: los webhooks IPN de "
+                "NOWPayments exigen HTTPS con certificado válido."
+            )
+        if self.hproxy_api_key and self.hproxy_api_mode == "mock":
+            problems.append(
+                "HPROXY_API_KEY configurada con HPROXY_API_MODE=mock: el proveedor "
+                "sigue SIMULADO (catálogo demo, saldo simulado)."
+            )
         if self.is_production:
             if not self.bot_token:
                 problems.append("BOT_TOKEN vacío en producción")
             if not self.database_url.startswith("postgresql"):
                 problems.append("DATABASE_URL debe ser PostgreSQL en producción")
-            if not self.public_base_url.startswith("https://"):
-                problems.append("PUBLIC_BASE_URL debe ser HTTPS en producción (webhooks)")
             if self.hproxy_api_mode == "live" and not self.hproxy_api_key:
                 problems.append("HPROXY_API_MODE=live sin HPROXY_API_KEY")
             if not self.nowpayments_sandbox and not self.nowpayments_ipn_secret:
                 problems.append("NOWPayments en producción sin IPN secret: las notificaciones no serán verificables")
+            if self.public_base_url and not self.nowpayments_ipn_path_token:
+                problems.append(
+                    "PUBLIC_BASE_URL configurado sin NOWPAYMENTS_IPN_PATH_TOKEN: "
+                    "se recomienda el token aleatorio en la ruta del IPN."
+                )
         return problems
 
 

@@ -198,7 +198,15 @@ def period_keyboard(product_id: int, country: str, periods: list[int]) -> Inline
     return kb(rows)
 
 
-def currency_keyboard(product_id: int, currencies: list[str]) -> InlineKeyboardMarkup:
+def currency_keyboard(
+    product_id: int, currencies: list[str], allow_auto: bool = True
+) -> InlineKeyboardMarkup:
+    """Selección de criptomoneda de pago.
+
+    v1.2.0: `allow_auto=False` oculta «Elegir moneda al pagar». Sin
+    PUBLIC_BASE_URL no hay IPN y el pago se hace a una dirección directa,
+    que exige moneda explícita.
+    """
     rows: list[list[InlineKeyboardButton]] = []
     chunk: list[InlineKeyboardButton] = []
     for c in currencies:
@@ -208,7 +216,8 @@ def currency_keyboard(product_id: int, currencies: list[str]) -> InlineKeyboardM
             chunk = []
     if chunk:
         rows.append(chunk)
-    rows.append([btn("💱 Elegir moneda al pagar", OptCB(action="currency", product_id=product_id, arg="auto").pack())])
+    if allow_auto:
+        rows.append([btn("💱 Elegir moneda al pagar", OptCB(action="currency", product_id=product_id, arg="auto").pack())])
     rows.append([btn("✕ Cancelar compra", MenuCB(action="cancel_flow").pack()), home_btn()])
     return kb(rows)
 

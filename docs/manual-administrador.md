@@ -53,12 +53,21 @@ responde por accidente: ver un ticket no entra en modo respuesta (botón explíc
 
 ## 🔧 Mantenimiento
 
-- **Probar credenciales (solo lectura)** (v1.1.1): valida la pasarela NOWPayments y el
-  proveedor HProxy contra endpoints GET autenticados, **sin crear facturas, pagos ni
-  pedidos**. Muestra el entorno configurado de NOWPayments (`sandbox` →
-  `api-sandbox.nowpayments.io`, `producción` → `api.nowpayments.io`) y, ante un 401/403,
-  la pista del desajuste clave↔entorno. Los valores de las claves nunca se muestran.
-  Es la primera comprobación ante un «403 Invalid api key».
+- **Probar credenciales (solo lectura)** (v1.2.0): valida la pasarela NOWPayments contra
+  la ruta oficial `GET /merchant/coins` y, con clave real, **sondea también el otro
+  entorno con la misma clave**: si un 403 se debe a un desajuste clave↔entorno, da la
+  recomendación exacta (p. ej. «pon NOWPAYMENTS_SANDBOX=false»). El proveedor HProxy se
+  comprueba con `GET /me` (comprobación canónica según su spec, con los scopes
+  `buy`/`act_as_reseller_customer`) y muestra el saldo COMERCIAL consultado en vivo,
+  incluso si el modo activo es mock (saldo simulado). **Sin crear facturas, pagos ni
+  pedidos, y sin mostrar nunca los valores de las claves.**
+- **Activar el gate LIVE (pre-vuelo)** (v1.2.0): en producción, activar
+  `LIVE_ORDERS_ENABLED` exige pasar antes comprobaciones de solo lectura (pasarela
+  autenticada + clave del proveedor verificada + modo live). Si algo falla, el gate NO
+  se activa y se listan los bloqueos.
+- **Saldo simulado vs comercial** (v1.2.0): la vista de mantenimiento etiqueta el
+  balance como SIMULADO (proveedor mock) o comercial, señala el catálogo DEMO cuando el
+  proveedor está simulado y muestra el entorno de NOWPayments con su URL base.
 
 - **Aprovisionamiento real ON/OFF** (`live_orders_enabled`): gate maestro comercial.
 - **Sincronizar catálogo** manualmente.

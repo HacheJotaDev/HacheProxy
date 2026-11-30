@@ -191,7 +191,29 @@ async def test_manual_check_uses_official_api(env):
         order_id = order.id
         payment = (await session.execute(select(Payment))).scalar_one()
 
-    # El usuario pulsa el botón pero NO ha pagado: estado sigue waiting
+    # v1.2.0: GET /invoice/{id} no existe en la API real. Mientras no llegue
+    # el primer IPN (el cliente aún no eligió moneda), no hay payment_id y no
+    # hay nada consultable.
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        order = await session.get(Order, order_id)
+        outcome = await bundle.payments.check_order_payment(order)
+        await session.commit()
+    assert outcome == "sin_payment_id"
+    async with env.sm() as session:
+        order = await session.get(Order, order_id)
+        assert order.status == "awaiting_payment"
+
+    # El cliente elige moneda en la página: primer IPN (waiting) con payment_id
+    payload, signature = env.np.build_ipn_payload(payment.invoice_id, "waiting")
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        result = await bundle.payments.handle_ipn(json.dumps(payload).encode(), signature)
+        await session.commit()
+    assert result["status"] == "processed"
+
+    # El usuario pulsa el botón PERO aún no pagó: la consulta oficial (GET
+    # /payment/{id}) responde waiting y el pedido sigue esperando pago
     async with env.sm() as session:
         bundle = env.container.bundle(session)
         order = await session.get(Order, order_id)
@@ -202,7 +224,7 @@ async def test_manual_check_uses_official_api(env):
         order = await session.get(Order, order_id)
         assert order.status == "awaiting_payment"
 
-    # Ahora paga de verdad (estado en el mock) y vuelve a pulsar
+    # Ahora paga de verdad (la red confirma) y vuelve a pulsar
     env.np.set_status(payment.invoice_id, "finished")
     async with env.sm() as session:
         bundle = env.container.bundle(session)

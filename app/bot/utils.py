@@ -141,12 +141,38 @@ def fmt_order(order: Order, include_status: bool = True) -> str:
 
 
 def fmt_invoice(payment) -> str:
-    """Bloque de factura: solo con URL válida (href vacío rompe el render)."""
+    """Bloque de pago: factura alojada (URL) o pago directo (dirección).
+
+    v1.2.0: sin PUBLIC_BASE_URL se emite un pago directo: no hay página
+    alojada, se muestra la dirección y el importe exacto en la moneda
+    elegida. La dirección se guarda en raw_payload (nada de claves).
+    """
+    is_direct = not payment.invoice_url
+    raw = getattr(payment, "raw_payload", None) or {}
     lines = [
-        "<b>💳 Factura generada</b>",
+        (
+            "<b>💳 Pago directo generado</b>" if is_direct
+            else "<b>💳 Factura generada</b>"
+        ),
         f"· Importe: <b>{fmt_usd(int(payment.price_amount_usd_cents))}</b>"
         + (f" en <b>{esc(payment.pay_currency).upper()}</b>" if payment.pay_currency else ""),
     ]
+    if is_direct:
+        address = raw.get("pay_address")
+        pay_amount = raw.get("pay_amount")
+        if address:
+            lines.append(f"· Dirección de pago: <code>{esc(str(address))}</code>")
+        if pay_amount is not None:
+            lines.append(
+                f"· Envía exactamente: <b>{esc(str(pay_amount))} "
+                f"{esc((payment.pay_currency or '').upper())}</b>"
+            )
+        lines.append(
+            "\n⚠️ Envía el importe EXACTO a esa dirección en una sola "
+            "transacción. El pago se concilia automáticamente con el "
+            "proveedor (consulta firmada); las capturas no son confirmación."
+        )
+        return "\n".join(lines)
     if payment.invoice_url:
         lines.append(f"\n<a href=\"{esc(payment.invoice_url)}\">➡️ Abrir página de pago</a>")
     lines.append(

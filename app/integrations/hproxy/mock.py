@@ -13,6 +13,7 @@ import uuid
 from app.integrations.hproxy.schemas import (
     HProxyError,
     InsufficientResellerBalance,
+    MeInfo,
     ProductUnavailable,
     ProviderBalance,
     ProviderOrderResult,
@@ -89,6 +90,20 @@ MOCK_CATALOG = [
         "minQuantity": 1,
         "maxQuantity": 50,
     },
+    {
+        # Producto FUERA del estante del bot (botShelf=False, campo oficial):
+        # el sincronizador debe marcarlo no vendible en este storefront.
+        "id": "scraper-api-credits",
+        "name": "Scraper API credits (demo, fuera del estante)",
+        "family": "ipv4",
+        "description": "Créditos de la Scraper API — demo con botShelf=false",
+        "unit": "GB",
+        "state": "active",
+        "yourCostCents": 10,
+        "minQuantity": 1,
+        "maxQuantity": 100,
+        "botShelf": False,
+    },
 ]
 
 
@@ -155,6 +170,16 @@ class MockHProxyClient:
 
     async def reseller_balance(self) -> ProviderBalance:
         return ProviderBalance(balance_cents=self.balance_cents, currency="USD", raw={"mock": True})
+
+    async def get_me(self) -> MeInfo:
+        """GET /me simulado: comprobación canónica de clave (solo lectura)."""
+        return MeInfo(
+            user_id="mock-reseller-account",
+            email=None,
+            scopes=["buy", "act_as_reseller_customer"],
+            daily_spend_cap_cents=None,
+            raw={"mock": True},
+        )
 
     async def grant_customer_credit(
         self,
@@ -309,7 +334,8 @@ class MockHProxyClient:
 
 
 def _parse_mock_product(item: dict) -> ProviderProduct:
-    shape = "per_ip" if item.get("shape") == "per_ip" else "per_gb"
+    shape = "per_ip" if item.get("shape") in ("per_ip", "addresses") else "per_gb"
+    allowed_q = [int(q) for q in (item.get("allowedQuantities") or []) if str(q).isdigit()]
     return ProviderProduct(
         product_id=item["id"],
         name=item["name"],
@@ -319,6 +345,10 @@ def _parse_mock_product(item: dict) -> ProviderProduct:
         unit=item.get("unit", "GB"),
         state=item.get("state"),
         available=item.get("state") == "active",
+        # Campo oficial botShelf: los productos demo están en el estante salvo
+        # los marcados expresamente fuera (para probar el filtro).
+        bot_shelf=bool(item.get("botShelf", True)),
+        allowed_quantities=allowed_q,
         min_quantity=item.get("minQuantity", 1),
         max_quantity=item.get("maxQuantity"),
         cost_cents=item["yourCostCents"],

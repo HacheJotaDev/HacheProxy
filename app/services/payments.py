@@ -65,6 +65,16 @@ class MinAmountError(PaymentError):
     pass
 
 
+class CurrencyRequiredError(PaymentError):
+    """Sin PUBLIC_BASE_URL no hay IPN: el pago directo exige moneda explícita.
+
+    v1.2.0: una factura alojada solo revela su payment_id por webhook; sin
+    dominio público el pago se hace por dirección directa (POST /payment),
+    que sí devuelve payment_id consultable. «Moneda automática» no es posible
+    en ese modo y se pide elegir una.
+    """
+
+
 class PaymentService:
     def __init__(
         self,
@@ -88,50 +98,106 @@ class PaymentService:
         return "sandbox" if self.settings.nowpayments_sandbox else "producción"
 
     async def verify_gateway_auth(self) -> dict:
-        """Validación de credenciales de solo lectura (v1.1.1).
+        """Validación de credenciales de solo lectura (v1.2.0 definitiva).
 
-        NO crea facturas, pagos ni pedidos: consulta un endpoint GET
-        autenticado (lista de monedas del comercio) y clasifica el
-        resultado. La respuesta nunca incluye la clave API: solo el
-        entorno configurado, el estado y una pista de corrección.
+        NO crea facturas, pagos ni pedidos: consulta GET /merchant/coins
+        (ruta oficial; la anterior /merchant/crypto-currencies responde 404).
+        Cuando hay clave real configurada, SONDEA TAMBIÉN EL OTRO ENTORNO con
+        la misma clave: si la clave solo funciona en uno, el 403 queda
+        diagnosticado con una recomendación concreta, sin exponer la clave.
 
-        Devuelve {"ok": bool, "status": "ok|auth_error|error",
-                  "http_status": int|None, "environment": str,
-                  "base_url": str, "hint": str}.
+        Devuelve {"ok", "status": ok|auth_error|error, "http_status",
+        "environment", "base_url", "alt_environment", "alt_ok",
+        "alt_http_status", "recommendation", "hint", "mock"}.
         """
         environment = self._environment_label()
         base_url = self.settings.nowpayments_base_url
+        alt_environment = "producción" if self.settings.nowpayments_sandbox else "sandbox"
+        alt_base_url = (
+            "https://api.nowpayments.io/v1" if self.settings.nowpayments_sandbox
+            else "https://api-sandbox.nowpayments.io/v1"
+        )
         result: dict = {
-            "ok": False,
-            "status": "error",
-            "http_status": None,
-            "environment": environment,
-            "base_url": base_url,
-            "hint": "",
+            "ok": False, "status": "error", "http_status": None,
+            "environment": environment, "base_url": base_url,
+            "alt_environment": alt_environment, "alt_base_url": alt_base_url,
+            "alt_ok": None, "alt_http_status": None, "recommendation": "",
+            "hint": "", "mock": False,
         }
         try:
             await self.np.get_merchant_currencies()
+            configured: dict = {"ok": True, "http_status": 200, "error": ""}
         except NpError as exc:
-            result["http_status"] = exc.status_code
-            if exc.status_code in (401, 403):
-                result["status"] = "auth_error"
+            configured = {"ok": False, "http_status": exc.status_code, "error": str(exc)[:200]}
+
+        api_key = self.settings.nowpayments_api_key
+        from app.integrations.nowpayments import MockNowPaymentsClient
+        if isinstance(self.np, MockNowPaymentsClient) or not api_key:
+            result["mock"] = isinstance(self.np, MockNowPaymentsClient)
+            if configured["ok"]:
+                result.update(ok=True, status="ok", http_status=200)
                 result["hint"] = (
-                    f"HTTP {exc.status_code}: la clave API no pertenece al entorno "
-                    f"«{environment}». NOWPayments emite claves por entorno: genera la "
-                    "clave en el mismo panel que el entorno configurado "
-                    "(NOWPAYMENTS_SANDBOX) o cambia el entorno."
+                    "Pasarela simulada (mock): la clave real no se está usando. "
+                    "Configura NOWPAYMENTS_API_KEY para validar el entorno real."
                 )
             else:
-                result["status"] = "error"
-                result["hint"] = f"La pasarela no respondió correctamente: {exc}"
+                result["http_status"] = configured["http_status"]
+                result["status"] = "auth_error" if configured["http_status"] in (401, 403) else "error"
+                result["hint"] = f"La pasarela rechazó la consulta de solo lectura: {configured['error']}"
             return result
-        result["ok"] = True
-        result["status"] = "ok"
-        result["hint"] = f"Autenticación correcta contra el entorno «{environment}»."
+
+        # Clave REAL: sondeo de solo lectura del otro entorno con la misma clave.
+        from app.integrations.nowpayments import NowPaymentsClient
+        alt_probe = await NowPaymentsClient.probe_auth(api_key, alt_base_url)
+        result["alt_ok"] = alt_probe["ok"]
+        result["alt_http_status"] = alt_probe["http_status"]
+
+        if configured["ok"]:
+            result.update(ok=True, status="ok", http_status=200)
+            result["hint"] = f"Autenticación correcta contra el entorno «{environment}»."
+            if alt_probe["ok"]:
+                result["recommendation"] = (
+                    f"La clave también funciona contra «{alt_environment}». "
+                    "Revisa en el panel de NOWPayments para qué entorno la generaste."
+                )
+            return result
+
+        result["http_status"] = configured["http_status"]
+        if configured["http_status"] in (401, 403):
+            result["status"] = "auth_error"
+            if alt_probe["ok"]:
+                # Diagnóstico definitivo del 403: la clave es de OTRO entorno.
+                target = "false" if self.settings.nowpayments_sandbox else "true"
+                result["recommendation"] = (
+                    f"La clave NO funciona contra «{environment}» (HTTP "
+                    f"{configured['http_status']}) pero SÍ contra «{alt_environment}»: "
+                    f"pertenecerá a ese entorno. Pon NOWPAYMENTS_SANDBOX={target}."
+                )
+                result["hint"] = result["recommendation"]
+            else:
+                result["hint"] = (
+                    f"HTTP {configured['http_status']}: la clave no funciona ni contra "
+                    f"«{environment}» ni contra «{alt_environment}». Genera una clave nueva "
+                    "en el panel del entorno que quieras usar."
+                )
+        else:
+            result["status"] = "error"
+            result["hint"] = f"La pasarela no respondió correctamente: {configured['error']}"
         return result
 
     async def create_invoice_for_order(self, order: Order, pay_currency: str | None = None) -> Payment:
-        """Genera la factura NOWPayments para un pedido awaiting_payment."""
+        """Genera el pago NOWPayments para un pedido awaiting_payment.
+
+        Dos flujos oficiales (v1.2.0):
+        - Con PUBLIC_BASE_URL configurado: factura alojada (POST /invoice) con
+          página de pago. El payment_id llega después por IPN, cuando el
+          cliente elige moneda, y la verificación es GET /payment/{payment_id}.
+        - Sin PUBLIC_BASE_URL (sin dominio público no hay IPN): pago directo
+          (POST /payment) con moneda explícita. La respuesta incluye
+          payment_id + pay_address y el pago se concilia POR CONSULTA, sin
+          webhooks. Sin dominio, una factura alojada jamás revelaría su
+          payment_id: GET /invoice/{id} no existe en la API real.
+        """
         total_cents = int(order.total_cents)
         if pay_currency:
             pay_currency = pay_currency.lower()
@@ -148,6 +214,61 @@ class PaymentService:
                     f"${min_amount.min_amount:.2f} y tu pedido es {fmt_usd(total_cents)}. "
                     "Elige otra cripto o aumenta la cantidad."
                 )
+
+        if not self.settings.public_base_url:
+            # ---- pago directo: verificable por consulta, sin webhooks ----
+            if not pay_currency:
+                raise CurrencyRequiredError(
+                    "Sin dominio público configurado, el pago se hace a una dirección "
+                    "fija: elige una criptomoneda para continuar."
+                )
+            try:
+                direct = await self.np.create_payment(
+                    price_amount=float(Decimal(total_cents) / 100),
+                    price_currency="usd",
+                    pay_currency=pay_currency,
+                    order_id=order.number,
+                    order_description=f"HacheProxy — pedido {order.number}",
+                    ipn_callback_url=self.settings.ipn_callback_url,
+                    fixed_rate=True,
+                )
+            except NpError as exc:
+                if exc.status_code in (401, 403):
+                    raise PaymentAuthError(
+                        f"NOWPayments rechazó la autenticación (HTTP {exc.status_code}) "
+                        f"al crear el pago directo. Entorno configurado: {self._environment_label()}. "
+                        "Comprueba que la clave API pertenezca a este entorno.",
+                        status_code=exc.status_code,
+                        environment=self._environment_label(),
+                    ) from exc
+                raise PaymentError(f"NOWPayments rechazó el pago directo: {exc}") from exc
+            raw = direct.raw or {}
+            payment = Payment(
+                order_id=order.id,
+                user_id=order.user_id,
+                provider="nowpayments",
+                payment_id=direct.payment_id,
+                pay_currency=pay_currency,
+                invoice_url=None,
+                price_amount_usd_cents=total_cents,
+                invoice_status=direct.payment_status or "waiting",
+                expires_at=datetime.now(timezone.utc) + timedelta(hours=self.settings.payment_expiry_hours),
+                raw_payload={
+                    "mode": "direct",
+                    "pay_address": raw.get("pay_address"),
+                    "pay_amount": direct.pay_amount,
+                    "create_response": raw,
+                },
+            )
+            self.session.add(payment)
+            await self.session.flush()
+            await audit.log(
+                self.session, "payment.direct_created",
+                actor_type="system", entity_type="order", entity_id=order.id,
+                data={"payment_id": direct.payment_id, "amount_cents": total_cents, "pay_currency": pay_currency},
+            )
+            return payment
+
         try:
             invoice = await self.np.create_invoice(
                 price_amount=float(Decimal(total_cents) / 100),
@@ -185,7 +306,7 @@ class PaymentService:
             price_amount_usd_cents=total_cents,
             invoice_status=invoice.status,
             expires_at=datetime.now(timezone.utc) + timedelta(hours=self.settings.payment_expiry_hours),
-            raw_payload={"create_response": invoice.raw},
+            raw_payload={"mode": "invoice", "create_response": invoice.raw},
         )
         self.session.add(payment)
         await self.session.flush()
@@ -240,6 +361,14 @@ class PaymentService:
             await self.session.flush()
             return {"status": "ignored", "code": 200, "reason": "unknown_payment"}
 
+        # v1.2.0: el IPN trae el payment_id del pago creado cuando el cliente
+        # eligió moneda en la página de la factura. GET /invoice/{id} no existe
+        # en la API real, así que este id es lo que hace el pago consultable:
+        # se asocia al registro ANTES de verificar con GET /payment/{id}.
+        if payment_id and not payment.payment_id:
+            payment.payment_id = str(payment_id)
+            await self.session.flush()
+
         # Verificación directa con el proveedor: la API es la fuente de verdad.
         verified = await self._verify_with_api(payment)
         if verified is None:
@@ -273,11 +402,17 @@ class PaymentService:
         return None
 
     async def _verify_with_api(self, payment: Payment) -> NpPayment | None:
+        """Verificación por consulta: GET /payment/{payment_id} (endpoint real).
+
+        v1.2.0: GET /invoice/{id} NO existe en la API real (404 verificado en
+        ambos entornos), así que una factura alojada sin payment_id aún no se
+        puede consultar: el payment_id llega por IPN cuando el cliente elige
+        moneda. Los pagos directos (sin dominio) traen payment_id desde su
+        creación y se concilian por consulta sin webhooks.
+        """
         try:
             if payment.payment_id:
                 return await self.np.get_payment(payment.payment_id)
-            if payment.invoice_id:
-                return await self.np.get_invoice(payment.invoice_id)
         except NpError as exc:
             logger.warning("Verificación con NOWPayments falló: %s", exc)
             return None
@@ -427,6 +562,11 @@ class PaymentService:
         payment = res.scalars().first()
         if payment is None:
             return "sin_factura"
+        if not payment.payment_id:
+            # Factura alojada sin IPN todavía (el cliente aún no eligió moneda)
+            # o pago aún sin actividad: nada consultable (GET /invoice/{id} no
+            # existe en la API real; el payment_id llega por IPN).
+            return "sin_payment_id"
         verified = await self._verify_with_api(payment)
         if verified is None:
             return "error_verificacion"

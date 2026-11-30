@@ -75,24 +75,61 @@ class MockNowPaymentsClient:
             raw={"mock": True},
         )
 
-    async def get_invoice(self, invoice_id: str) -> NpPayment:
-        inv = self._invoices.get(invoice_id)
-        if not inv:
-            raise NpError(f"Factura mock no encontrada: {invoice_id}", status_code=404)
-        pay = self._payments.get(inv["payment_id"], {})
+    async def create_payment(
+        self,
+        *,
+        price_amount: float,
+        price_currency: str = "usd",
+        pay_currency: str,
+        order_id: str,
+        order_description: str | None = None,
+        ipn_callback_url: str | None = None,
+        fixed_rate: bool = True,
+    ) -> NpPayment:
+        """POST /payment — pago directo (v1.2.0): devuelve payment_id + pay_address.
+
+        Igual que la API real: el pago se puede verificar con GET /payment/{id}
+        sin necesidad de webhooks.
+        """
+        pid = f"mock_pay_{uuid.uuid4().hex[:12]}"
+        self._payments[pid] = {
+            "payment_id": pid,
+            "invoice_id": None,
+            "payment_status": "waiting",
+            "price_amount": float(price_amount),
+            "price_currency": price_currency,
+            "pay_amount": round(float(price_amount) * 62500.0, 8),
+            "pay_currency": pay_currency,
+            "actually_paid": None,
+            "outcome_amount": None,
+            "outcome_currency": None,
+            "order_id": order_id,
+            "pay_address": f"mock_{pay_currency}_addr_{uuid.uuid4().hex[:10]}",
+        }
+        pay = self._payments[pid]
         return NpPayment(
-            invoice_id=invoice_id,
-            payment_id=inv["payment_id"],
-            status=inv["status"],
-            price_amount=inv["price_amount"],
-            price_currency=inv.get("price_currency"),
-            pay_amount=pay.get("pay_amount"),
-            pay_currency=pay.get("pay_currency"),
-            actually_paid=pay.get("actually_paid"),
-            outcome_amount=pay.get("outcome_amount"),
-            outcome_currency=pay.get("outcome_currency"),
-            order_id=inv.get("order_id"),
-            raw={"mock": True},
+            payment_id=pid,
+            invoice_id=None,
+            payment_status="waiting",
+            status="waiting",
+            price_amount=pay["price_amount"],
+            price_currency=price_currency,
+            pay_amount=pay["pay_amount"],
+            pay_currency=pay_currency,
+            actually_paid=None,
+            outcome_amount=None,
+            outcome_currency=None,
+            order_id=order_id,
+            raw={"mock": True, "pay_address": pay["pay_address"]},
+        )
+
+    async def get_invoice(self, invoice_id: str) -> NpPayment:  # pragma: no cover
+        """ELIMINADO (v1.2.0): GET /invoice/{id} no existe en la API real.
+        Se mantiene el stub para evidenciar el error de programación."""
+        raise NpError(
+            "Mock: GET /invoice/{id} no existe en la API real (v1.2.0); "
+            "usa GET /payment/{payment_id}",
+            status_code=404,
         )
 
     async def get_payment(self, payment_id: str) -> NpPayment:
@@ -121,6 +158,19 @@ class MockNowPaymentsClient:
         return NpCurrencies(currencies=["btc", "eth", "usdt", "usdc", "xmr", "ton"])
 
     # ---------------- utilidades de prueba ----------------
+
+    def settle_payment(self, payment_id: str, status: str, *, actually_paid: float | None = None) -> None:
+        """Fija el estado de un pago directo (sin pasar por IPN), como haría
+        la red real al confirmar la transacción. Para pruebas del flujo sin
+        dominio público, donde la conciliación es por consulta (GET /payment)."""
+        pay = self._payments[payment_id]
+        pay["payment_status"] = status
+        if actually_paid is not None:
+            pay["actually_paid"] = float(actually_paid)
+            pay["outcome_amount"] = float(actually_paid)
+
+    def payment_address(self, payment_id: str) -> str | None:
+        return (self._payments.get(payment_id) or {}).get("pay_address")
 
     def build_ipn_payload(self, invoice_id: str, status: str, *, actually_paid: float | None = None) -> tuple[dict, str]:
         """Fabrica un payload IPN firmado con el algoritmo oficial."""

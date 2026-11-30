@@ -56,7 +56,14 @@ async def test_concurrent_ipn_and_manual_check_idempotent(env):
 
 @pytest.mark.asyncio
 async def test_reconciler_recovers_paid_invoice_after_restart(env):
-    """Reinicio: pedido sin IPN procesado se completa por conciliación con la API."""
+    """Reinicio: pago confirmado se recupera por conciliación con la API.
+
+    v1.2.0 (realidad de la API): el payment_id de una factura alojada llega
+    por IPN cuando el cliente elige moneda. Simulamos: IPN «waiting» procesado
+    ANTES de la caída (payment_id ya asociado), el pago se confirma mientras
+    el bot está caído y, al arrancar, el conciliador lo recupera consultando
+    GET /payment/{payment_id} (la única vía real de consulta).
+    """
     from app.services.scheduler import Reconciler
     from tests.conftest import make_user, seed_catalog
 
@@ -72,9 +79,18 @@ async def test_reconciler_recovers_paid_invoice_after_restart(env):
         invoice_id = payment.invoice_id
         order_id = order.id
 
+    # El cliente elige moneda: primer IPN (payment_id asociado, aún waiting)
+    payload, sig = env.np.build_ipn_payload(invoice_id, "waiting")
+    async with env.sm() as session:
+        b = env.container.bundle(session)
+        r = await b.payments.handle_ipn(json.dumps(payload).encode(), sig)
+        await session.commit()
+    assert r["status"] == "processed"
+
     # "El cliente pagó" mientras el bot estaba caído: el estado vive en NOWPayments
     env.np.set_status(invoice_id, "finished")
 
+    # Reinicio: el conciliador recupera el pago por consulta a la API oficial
     reconciler = Reconciler(env.container)
     report = await reconciler.tick()
     assert report["payments"]["checked"] >= 1

@@ -25,6 +25,8 @@ from app.db.models import Order, Payment, Product, User
 from app.integrations.hproxy import (
     HProxyError,
     InsufficientResellerBalance,
+    ProductUnavailable,
+    ProviderPriceChanged,
     ProviderQuote,
 )
 from app.logging_setup import get_logger
@@ -199,6 +201,12 @@ class OrderService:
 
         Devuelve (Quote, ProviderQuote|None). Lanza PricingError/BelowMinProfit
         si el beneficio queda por debajo del mínimo aceptable.
+
+        v1.2.0: en modo live (proveedor real) la cotización del proveedor es
+        OBLIGATORIA — sin ella no se vende. Antes se caía al costo sincronizado
+        (posiblemente obsoleto o de otro entorno): con el proveedor caído, lo
+        seguro es no vender. En modo mock (desarrollo/pruebas) se mantiene el
+        costo sincronizado como fuente.
         """
         self.validate_quantity(product, quantity)
         live_quote: ProviderQuote | None = None
@@ -211,7 +219,16 @@ class OrderService:
                     period_days=period_days,
                 )
             except HProxyError as exc:
-                logger.warning("Cotización en vivo falló (%s); se usa costo sincronizado", exc)
+                # NUNCA con X-Reseller-Customer-Id aquí: con la cabecera el
+                # proveedor devuelve NUESTRA lista minorista, no el costo
+                # acordado del socio (spec oficial: «a price quote for a
+                # customer uses YOUR retail price list»).
+                raise OrderError(
+                    "No se pudo obtener la cotización vigente del proveedor. "
+                    "Inténtalo de nuevo en unos minutos."
+                ) from exc
+            if live_quote is None or live_quote.total_cents is None:
+                raise OrderError("El proveedor no devolvió una cotización válida.")
         quote = await self.pricing.quote(
             product, quantity, live_quote=live_quote, country=country, period_days=period_days
         )
@@ -324,11 +341,15 @@ class OrderService:
         # 1) Costo vigente vs cotizado (tolerancia configurable; 0 = cualquier subida detiene).
         #    Se consulta SIEMPRE al proveedor (mock o live): así la deriva de precio se
         #    detecta también en desarrollo.
+        #    v1.2.0: SIN X-Reseller-Customer-Id. La spec oficial es explícita:
+        #    «a price quote for a customer uses YOUR retail price list» — con la
+        #    cabecera se devuelve NUESTRO precio minorista, no el costo acordado
+        #    del socio. El cargo real a NUESTRO monedero es el costo acordado
+        #    (chargeCents de la orden), y contra eso se mide la deriva.
         try:
             live_quote = await self.hproxy.quote_price(
                 order.provider_product_id, order.quantity,
                 country=order.country, period_days=order.period_days,
-                reseller_customer_id=self.reseller_customer_id(user),
             )
         except HProxyError as exc:
             await self._to_review(order, f"No se pudo verificar el costo vigente: {exc}")
@@ -388,6 +409,20 @@ class OrderService:
                 f"🚨 Pedido {order.number} detenido: SALDO DEL PROVEEDOR INSUFICIENTE. Recarga el balance."
             )
             return
+        except ProviderPriceChanged as exc:
+            # 409 price_changed: el costo se movió y NO se cobró nada (spec).
+            await self._to_review(order, f"El costo cambió y no se cobró nada: {exc}")
+            await self.notifier.admin_alert(
+                f"⚠️ Pedido {order.number} detenido por cambio de precio del proveedor "
+                "(nada se cobró). Vuelve a cotizar y reintenta."
+            )
+            return
+        except ProductUnavailable as exc:
+            await self._to_review(order, f"Producto no disponible en el proveedor: {exc}")
+            await self.notifier.admin_alert(
+                f"⚠️ Pedido {order.number}: el producto ya no está disponible en el proveedor."
+            )
+            return
         except HProxyError as exc:
             await self._to_review(
                 order, f"Error del proveedor al crear la orden (resultado no confirmado): {exc}"
@@ -429,6 +464,17 @@ class OrderService:
             await self._complete_side_effects(order, charge_cents=result.total_cents)
         elif result.status in {"failed", "cancelled"}:
             await self._to_review(order, f"Orden del proveedor terminó en estado {result.status}.")
+        elif result.status in {"refunded", "review", "underpaid"}:
+            # Vocabulario público oficial: reembolsos y revisiones humanas
+            # requieren intervención; un pago insuficiente sigue esperando
+            # (el cliente puede completarlo) pero se avisa al admin.
+            if result.status == "underpaid":
+                await self.notifier.admin_alert(
+                    f"⚠️ Pedido {order.number}: pago INSUFICIENTE según el proveedor "
+                    "(underpaid). Se sigue esperando; revisa el pago."
+                )
+            else:
+                await self._to_review(order, f"Orden del proveedor terminó en estado {result.status}.")
 
     async def finalize_delivery(self, order: Order, charge_cents: int | None) -> None:
         if not await self._transition(order.id, "provisioning", "completed"):

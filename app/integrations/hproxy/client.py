@@ -1,18 +1,30 @@
 """Cliente HTTP real de HProxy (httpx), sobre la API oficial /api/v1.
 
-Endpoints usados (verificados en https://hproxy.com/docs):
-- GET  /products                              — catálogo
+Endpoints verificados contra la spec oficial OpenAPI del proveedor
+(https://hproxy.com/api/v1/openapi.json — «HProxy Reseller API», descargada y
+auditada en v1.2.0; sondas de solo lectura sin clave para confirmar rutas):
+- GET  /products                              — catálogo (id, name, min/maxQuantity, state, available, botShelf…)
 - GET  /products/{id}/price?quantity=N[&country=][&period_days=] — cotización
+      Autoritativa. SIN X-Reseller-Customer-Id: tarifa acordada del socio (NUESTRO
+      COSTO). CON la cabecera: lista de precios minorista del socio (lo que paga
+      el cliente final). Los montos cobrados a NUESTRO monedero van en la orden
+      (amountCents/chargeCents).
 - GET  /products/{id}/options                 — países/periodos (per-IP)
 - POST /orders  {product_id, quantity[, fulfillment_meta][, expected_amount_cents]}
-      + Idempotency-Key (OBLIGATORIO en clave de reventa)
-      + X-Reseller-Customer-Id (cliente final aislado)
-- GET  /orders/{id}                           — estado (completed/...)
-- GET  /plans                                 — planes del cliente
-- POST /plans/{id}/generate {count, country, stickyMinutes} — líneas de proxy
-- GET  /proxies?order_id=...                  — IPs dedicadas con credenciales
-- GET  /wallet                                — balance de revendedor {balanceCents}
-- PUT  /customer/credit {amount_cents, direction, request_id, note} — crédito del cliente final
+      + Idempotency-Key (recomendado por la spec: «use your internal order id»)
+      + X-Reseller-Customer-Id (cliente final aislado; scope act_as_reseller_customer)
+      Respuesta: {orderId, status, amountCents, chargeCents, payUrl?}
+      409 price_changed si expected_amount_cents ya no coincide (nada se cobra);
+      409 product_unavailable si aparcado; 402 códigos estables de saldo.
+- GET  /orders/{id}                           — estado público
+      (awaiting_payment|processing|completed|failed|review|refunded|cancelled|underpaid)
+- GET  /plans                                 — planes del cliente (dataGbTotal/dataGbRemaining)
+- POST /plans/{id}/generate {count, country, stickyMinutes} — líneas ({lines: [string]})
+- GET  /proxies?order_id=…                    — IPs dedicadas (ip, portHttp/portSocks, username, password)
+- GET  /wallet                               — balance del monedero del socio {balanceCents}
+- GET  /me                                    — comprobación canónica de clave + scopes
+- PUT  /customer/credit {amount_cents, direction, request_id, note} — crédito del
+      cliente final, idempotente por request_id (409 already_applied = ya aplicado)
 
 TODO el dinero viaja en céntimos enteros. Este cliente NO recubre errores como
 éxito: cualquier respuesta inesperada lanza HProxyError.
@@ -28,21 +40,29 @@ import httpx
 from app.integrations.hproxy.schemas import (
     HProxyError,
     InsufficientResellerBalance,
+    MeInfo,
     ProductUnavailable,
     ProviderBalance,
     ProviderOrderResult,
     ProviderPlan,
+    ProviderPriceChanged,
     ProviderProduct,
     ProviderQuote,
 )
 
 logger = logging.getLogger(__name__)
 
+# Códigos de error ESTABLES de la spec oficial (https://hproxy.com/api/v1/openapi.json).
+# 402: familia de saldo (varios códigos, mismo tratamiento operativo: revisar/recargar).
+# 409: price_changed (nada cobrado, hay que re-cotizar) y product_unavailable.
+# already_applied NO está aquí: es ÉXITO idempotente de PUT /customer/credit.
 ERROR_MAP = {
     "reseller_balance_insufficient": InsufficientResellerBalance,
+    "insufficient_balance": InsufficientResellerBalance,
+    "key_spend_cap_reached": InsufficientResellerBalance,
     "customer_credit_insufficient": HProxyError,
     "product_unavailable": ProductUnavailable,
-    "ip_not_allowed": HProxyError,
+    "price_changed": ProviderPriceChanged,
     "unknown_field": HProxyError,
 }
 
@@ -142,11 +162,12 @@ class HProxyClient:
             headers=self._as_customer(reseller_customer_id),
         )
         total = self._first_cents(
-            data, ("yourCostCents", "totalCents", "total_cents", "amountCents", "amount_cents")
+            data, ("yourCostCents", "amountCents", "totalCents", "total_cents", "amount_cents")
         )
         if total is None:
             raise HProxyError(f"Cotización sin importe reconocido para {product_id}: {data}")
-        unit = self._first_cents(data, ("unitCostCents", "unitCents", "unit_cents"))
+        # Respuesta oficial: {amountCents, unitPriceCents, billingType, …}
+        unit = self._first_cents(data, ("unitPriceCents", "unitCostCents", "unitCents", "unit_cents"))
         return ProviderQuote(
             product_id=product_id,
             quantity=quantity,
@@ -163,6 +184,25 @@ class HProxyClient:
 
     # ---------------- wallet / crédito ----------------
 
+    async def get_me(self) -> MeInfo:
+        """GET /me — comprobación canónica de clave (spec oficial).
+
+        «Is my key live?»: acepta cualquier clave válida y devuelve la cuenta
+        actuante + los scopes. SOLO LECTURA. El flujo de reventa necesita los
+        scopes `buy` y `act_as_reseller_customer`.
+        """
+        data = await self._request("GET", "/me")
+        uid = str(data.get("userId") or data.get("user_id") or "")
+        if not uid:
+            raise HProxyError(f"GET /me sin userId reconocible: {data}")
+        return MeInfo(
+            user_id=uid,
+            email=data.get("email"),
+            scopes=[str(s) for s in (data.get("scopes") or [])],
+            daily_spend_cap_cents=data.get("dailySpendCapCents"),
+            raw=data if isinstance(data, dict) else {},
+        )
+
     async def reseller_balance(self) -> ProviderBalance:
         data = await self._request("GET", "/wallet")
         cents = self._first_cents(data, ("balanceCents", "balance_cents", "balance"))
@@ -178,22 +218,34 @@ class HProxyClient:
         *,
         note: str | None = None,
     ) -> dict:
-        """PUT /customer/credit — idempotente por request_id (409 already_applied si repite)."""
+        """PUT /customer/credit — idempotente por request_id (spec oficial).
+
+        Un reintento con el mismo request_id responde `409 already_applied`:
+        el movimiento YA se aplicó, no es un error — se devuelve como éxito
+        para que una reintentada idempotente nunca pare el aprovisionamiento.
+        """
         body: dict = {
             "amount_cents": int(amount_cents),
             "direction": "grant" if amount_cents >= 0 else "revoke",
             "request_id": request_id,
         }
         if abs(amount_cents) > 500_000:
-            raise ValueError("Un movimiento de crédito no puede superar $5,000 (límite del proveedor)")
+            # Tope conservador propio (el proveedor aplica su propio techo por
+            # movimiento, no publicado en la spec; nuestros pedidos son menores).
+            raise ValueError("Un movimiento de crédito no puede superar $5,000 (límite interno)")
         if note:
             body["note"] = note[:200]
-        return await self._request(
-            "PUT",
-            "/customer/credit",
-            json_body=body,
-            headers=self._as_customer(reseller_customer_id),
-        )
+        try:
+            return await self._request(
+                "PUT",
+                "/customer/credit",
+                json_body=body,
+                headers=self._as_customer(reseller_customer_id),
+            )
+        except HProxyError as exc:
+            if exc.status_code == 409 and exc.code == "already_applied":
+                return {"already_applied": True}
+            raise
 
     async def set_customer_contact(self, reseller_customer_id: str, *, label: str | None = None) -> dict:
         body: dict = {}
@@ -252,11 +304,15 @@ class HProxyClient:
             out.append(
                 ProviderPlan(
                     plan_id=pid,
-                    product_id=str(item.get("productId") or item.get("product_id") or item.get("product") or "") or None,
+                    product_id=str(item.get("productId") or item.get("product") or item.get("product_id") or "") or None,
                     order_id=str(item.get("orderId") or item.get("order_id") or item.get("order") or "") or None,
                     quantity=item.get("quantity"),
-                    gb_used=self._float_or_none(item.get("gbUsed") or item.get("gb_used")),
-                    gb_left=self._float_or_none(item.get("gbLeft") or item.get("gb_left")),
+                    # Campos oficiales: dataGbTotal / dataGbRemaining
+                    gb_used=self._float_or_none(
+                        item.get("dataGbTotal") and (item.get("dataGbTotal") - (item.get("dataGbRemaining") or 0))
+                        or item.get("gbUsed") or item.get("gb_used")
+                    ),
+                    gb_left=self._float_or_none(item.get("dataGbRemaining") or item.get("gbLeft") or item.get("gb_left")),
                     raw=item,
                 )
             )
@@ -304,9 +360,16 @@ class HProxyClient:
         family = item.get("family")
         shape = cls._shape_for(item)
         unit = str(item.get("unit") or ("GB" if shape == "per_gb" else "IP"))
+        # Campos oficiales (spec): minQuantity/maxQuantity arriba, y
+        # allowedQuantities = tamaños de pack fijos si el producto solo se
+        # vende en cantidades concretas (si no, null).
+        allowed_q = [int(q) for q in (item.get("allowedQuantities") or []) if str(q).isdigit()]
         bounds = item.get("quantityBounds") or item.get("bounds") or {}
         min_q = int(bounds.get("minQuantity") or bounds.get("min") or item.get("minQuantity") or 1)
         max_q = bounds.get("maxQuantity") or bounds.get("max") or item.get("maxQuantity")
+        if allowed_q:
+            min_q = min(min_q, min(allowed_q))
+            max_q = max_q or max(allowed_q)
         cost = cls._first_cents(item, ("yourCostCents", "costCents", "priceCents", "price_cents", "cost_cents"))
         return ProviderProduct(
             product_id=pid,
@@ -317,6 +380,8 @@ class HProxyClient:
             unit=unit,
             state=str(item.get("state") or item.get("lifecycle") or "") or None,
             available=bool(item.get("available", (item.get("state") or "active") == "active")),
+            bot_shelf=bool(item.get("botShelf", True)),
+            allowed_quantities=allowed_q,
             min_quantity=max(1, min_q),
             max_quantity=int(max_q) if max_q else None,
             cost_cents=int(cost or 0),
@@ -328,18 +393,26 @@ class HProxyClient:
     @classmethod
     def _parse_order(cls, data: Any) -> ProviderOrderResult:
         item = data if isinstance(data, dict) else {}
-        oid = str(item.get("id") or item.get("orderId") or item.get("order_id") or "")
+        oid = str(item.get("orderId") or item.get("id") or item.get("order_id") or "")
         status = str(item.get("status") or item.get("state") or "unknown").lower()
+        # Vocabulario público oficial: awaiting_payment|processing|completed|
+        # failed|review|refunded|cancelled|underpaid
         final = status in {"completed", "failed", "refunded", "cancelled"}
-        total = cls._first_cents(item, ("totalCents", "total_cents", "chargedCents", "amountCents"))
+        # Respuesta oficial: {orderId, status, amountCents, chargeCents, …}.
+        # chargeCents = el cargo real a NUESTRO monedero (costo); amountCents,
+        # el importe de la orden.
+        total = cls._first_cents(item, ("chargeCents", "amountCents", "totalCents", "total_cents"))
         return ProviderOrderResult(
             order_id=oid, status=status, status_is_final=final, total_cents=total, raw=item
         )
 
     @staticmethod
     def _shape_for(item: dict) -> str:
+        # Formas oficiales (spec): gateway_gb | gateway_time | addresses | addresses_mobile
         shape = str(item.get("shape") or "").lower()
-        if shape in {"per_ip", "ip", "dedicated"}:
+        if shape in {"gateway_gb", "gateway_time"}:
+            return "per_gb"
+        if shape in {"addresses", "addresses_mobile", "per_ip", "ip", "dedicated"}:
             return "per_ip"
         if shape in {"tier", "speed"}:
             return "tier"

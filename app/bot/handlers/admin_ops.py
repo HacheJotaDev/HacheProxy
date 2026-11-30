@@ -340,10 +340,48 @@ async def maintenance_section(call: CallbackQuery, callback_data: AdminCB, bundl
     if action == "toggle_live":
         current = await bundle.settings_svc.get_live_orders_enabled()
         new_value = not current
+        if new_value and bundle.settings.is_production:
+            # v1.2.0 — pre-vuelo comercial de SOLO LECTURA antes de activar el
+            # gate en producción: pasarela autenticada (ruta oficial), clave
+            # del proveedor verificada en vivo y modo live. Sin las tres, no se
+            # activa: impedir operaciones con credenciales/integraciones sin
+            # validar manda sobre la comodidad del interruptor.
+            blockers: list[str] = []
+            gw = await bundle.payments.verify_gateway_auth()
+            if not gw["ok"]:
+                blockers.append(
+                    f"Pasarela NOWPayments: HTTP {gw.get('http_status')} contra el entorno "
+                    f"«{gw['environment']}»" + (f" — {gw['recommendation']}" if gw.get("recommendation") else "")
+                )
+            if bundle.settings.hproxy_api_mode != "live" or not bundle.settings.hproxy_api_key:
+                blockers.append("Proveedor HProxy en modo simulado o sin clave (HPROXY_API_MODE/HPROXY_API_KEY)")
+            else:
+                try:
+                    await bundle.hproxy.get_me()
+                except Exception as exc:  # noqa: BLE001
+                    blockers.append(f"Clave de HProxy sin respuesta válida (GET /me): {str(exc)[:120]}")
+            if blockers:
+                await call.answer(
+                    "⛔ Pre-vuelo fallido: no se activó el gate. Revisa «Probar credenciales».",
+                    show_alert=True,
+                )
+                await safe_edit(
+                    call.message,
+                    "<b>⛔ Pre-vuelo comercial fallido — el gate NO se activó</b>\n\n"
+                    + "\n".join(f"· ❗ {esc(b)}" for b in blockers)
+                    + "\n\nVerifícalo con «🔐 Probar credenciales» y vuelve a intentarlo. "
+                    "Todo lo anterior son consultas de solo lectura.",
+                    reply_markup=kb([
+                        [btn("🔐 Probar credenciales", AdminCB(section="maintenance", action="test_auth").pack())],
+                        [btn("‹ Mantenimiento", AdminCB(section="maintenance").pack())],
+                        [btn("‹ Panel", AdminCB(section="dash").pack())],
+                    ]),
+                )
+                return
         await bundle.settings_svc.set("live_orders_enabled", new_value, updated_by=call.from_user.id)
         await audit.log(bundle.session, "setting.live_orders", actor_type="admin",
                         actor_id=call.from_user.id, entity_type="setting", data={"value": new_value})
-        if new_value:
+        if new_value and not bundle.settings.is_production:
             # v1.1.1: avisar si el gate real se activa apoyado en simulaciones
             # (la puerta comercial bloqueará las ventas en producción).
             missing = []
@@ -380,9 +418,15 @@ async def maintenance_section(call: CallbackQuery, callback_data: AdminCB, bundl
         await call.answer()
         return
     if action == "test_auth":
-        # v1.1.1 (ERROR-403): validación de credenciales de SOLO LECTURA.
-        # Consulta endpoints GET autenticados; no crea facturas, pagos ni
-        # pedidos, y nunca muestra los valores de las claves.
+        # v1.2.0: validación de credenciales de SOLO LECTURA, corregida.
+        # - NOWPayments contra la ruta oficial /merchant/coins (la anterior
+        #   /merchant/crypto-currencies respondía 404 «Endpoint not found»)
+        #   y, con clave real, SONDEO TAMBIÉN el otro entorno con la misma
+        #   clave: un 403 queda diagnosticado con recomendación concreta.
+        # - HProxy con GET /me (comprobación canónica de clave según la spec
+        #   oficial) + saldo; si hay clave real aunque el modo sea mock, se
+        #   prueba LA CLAVE REAL en vivo (solo lectura).
+        # Nunca se muestran los valores de las claves.
         result = await bundle.payments.verify_gateway_auth()
         if result["ok"]:
             gateway_lines = ["· Resultado: <b>✅ autenticación correcta</b>"]
@@ -394,32 +438,64 @@ async def maintenance_section(call: CallbackQuery, callback_data: AdminCB, bundl
             f"· Entorno configurado: <b>{esc(result['environment'])}</b> ({esc(result['base_url'])})",
             "· Clave API: configurada (el valor nunca se muestra)",
         ]
-        if bundle.settings.hproxy_api_mode == "live" and bundle.settings.hproxy_api_key:
+        if result.get("mock"):
+            gateway_lines.append("· Modo: <i>pasarela SIMULADA (mock)</i>")
+        elif result.get("alt_ok") is not None:
+            alt_label = "✅ funciona" if result["alt_ok"] else "⛔ no funciona"
+            gateway_lines.append(
+                f"· Sondeo del otro entorno ({esc(result['alt_environment'])}): {alt_label}"
+                f" (HTTP {result.get('alt_http_status')})"
+            )
+        provider_lines: list[str] = []
+        hproxy_mode = bundle.settings.hproxy_api_mode
+        hproxy_key = bundle.settings.hproxy_api_key
+        if hproxy_key:
+            # Clave real: se comprueba EN VIVO (solo lectura) aunque el modo
+            # activo sea mock. GET /me + GET /wallet oficiales.
+            from app.integrations.hproxy import HProxyClient
+
             try:
-                balance = await bundle.hproxy.reseller_balance()
-                provider_lines = [
-                    "· Resultado: <b>✅ autenticación correcta</b>",
-                    f"· Saldo consultado: {fmt_usd(balance.balance_cents)}",
-                    "· Modo: live",
-                ]
+                probe = HProxyClient(hproxy_key, bundle.settings.hproxy_api_base_url)
+                try:
+                    me = await probe.get_me()
+                    balance = await probe.reseller_balance()
+                    scopes = ", ".join(esc(s) for s in me.scopes) or "—"
+                    need = {"buy", "act_as_reseller_customer"}
+                    missing = need - set(me.scopes)
+                    scopes_state = "✅ completos" if not missing else (
+                        f"⚠️ faltan: {', '.join(sorted(missing))}"
+                    )
+                    provider_lines = [
+                        "· Resultado: <b>✅ clave real verificada en vivo (GET /me)</b>",
+                        f"· Scopes: {scopes} — {scopes_state}",
+                        f"· Saldo COMERCIAL consultado: {fmt_usd(balance.balance_cents)}",
+                        f"· Modo activo: {esc(hproxy_mode)}"
+                        + (" (SIMULADO: el saldo activo del panel es el simulado)" if hproxy_mode == "mock" else " (comercial)"),
+                    ]
+                finally:
+                    await probe.aclose()
             except Exception as exc:  # noqa: BLE001 — diagnóstico, no flujo
                 provider_lines = [
-                    f"· Resultado: <b>⛔ sin respuesta válida</b> ({esc(str(exc)[:120])})",
-                    "· Modo: live",
+                    f"· Resultado: <b>⛔ clave real sin respuesta válida</b> ({esc(str(exc)[:140])})",
+                    f"· Modo activo: {esc(hproxy_mode)}",
                 ]
         else:
             provider_lines = [
-                "· Resultado: <i>proveedor simulado (modo mock): sin clave real que probar</i>",
-                "· Modo: mock",
+                "· Resultado: <i>sin clave real configurada (HPROXY_API_KEY vacía)</i>",
+                f"· Modo activo: {esc(hproxy_mode)}",
             ]
         hint = ""
         if not result["ok"] and result["hint"]:
             hint = "\n\n❗ " + esc(result["hint"])
+        recommendation = ""
+        if result.get("recommendation"):
+            recommendation = "\n\n🛠️ " + esc(result["recommendation"])
         text = (
             "<b>🔐 Prueba de credenciales (solo lectura)</b>\n\n"
             "<b>Pasarela NOWPayments</b>\n" + "\n".join(gateway_lines)
             + "\n\n<b>Proveedor HProxy</b>\n" + "\n".join(provider_lines)
             + hint
+            + recommendation
             + "\n\n<i>Solo consultas GET autenticadas: no se crea ninguna factura, "
             "pago ni pedido.</i>"
         )
@@ -442,16 +518,23 @@ async def _render_maintenance(call: CallbackQuery, bundle) -> None:
     live = await bundle.settings_svc.get_live_orders_enabled()
     balance = await bundle.settings_svc.get_provider_balance_cents()
     threshold = await bundle.settings_svc.get_provider_min_balance_cents()
+    mock_provider = bundle.settings.hproxy_api_mode == "mock"
+    balance_label = (
+        f"{fmt_usd(balance) if balance is not None else '—'} (SIMULADO — proveedor mock)"
+        if mock_provider
+        else f"{fmt_usd(balance) if balance is not None else '—'} (comercial)"
+    )
     text = (
         "<b>🔧 Mantenimiento</b>\n\n"
         "<b>Comercio</b>\n"
         f"· Aprovisionamiento real (LIVE_ORDERS): <b>{'✅ ON' if live else '⛔ OFF'}</b>\n"
         "\n<b>Proveedor</b>\n"
-        f"· Balance: {fmt_usd(balance) if balance is not None else '—'}\n"
+        f"· Balance: {balance_label}\n"
         f"· Umbral de alerta: {fmt_usd(threshold)}\n"
-        f"· Modo proveedor: {esc(bundle.settings.hproxy_api_mode)}\n"
+        f"· Modo proveedor: <b>{'SIMULADO (catálogo DEMO — no apto para venta real)' if mock_provider else 'live (comercial)'}</b>\n"
         "\n<b>Pasarela</b>\n"
-        f"· NOWPayments sandbox: <b>{'sí' if bundle.settings.nowpayments_sandbox else 'no'}</b>\n"
+        f"· Entorno NOWPayments: <b>{esc(bundle.settings.nowpayments_environment)}</b>"
+        f" ({esc(bundle.settings.nowpayments_base_url)})\n"
         f"· Tolerancia de precio: {bundle.settings.price_drift_tolerance_percent}%"
     )
     rows = [

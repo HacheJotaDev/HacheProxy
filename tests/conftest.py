@@ -34,6 +34,10 @@ async def env(tmp_path):
         bot_token="",
         admin_ids="999",
         hproxy_api_mode="mock",
+        # v1.2.0: despliegue «con dominio» por defecto (facturas alojadas +
+        # IPN). Los tests del flujo sin dominio (pago directo) lo anulan.
+        public_base_url="https://bot.example.com",
+        nowpayments_ipn_path_token="test-path-token",
         nowpayments_ipn_secret="test-ipn-secret",
         markup_percent=100,
         live_orders_enabled=True,

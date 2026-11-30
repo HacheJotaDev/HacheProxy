@@ -166,7 +166,7 @@ async def test_verify_gateway_auth_readonly_ok_sin_efectos(env):
 
 
 async def test_verify_gateway_auth_403_con_diagnostico_de_entorno(env):
-    """El 403 en la comprobación read-only diagnostica el desajuste sin exponer la clave."""
+    """El 403 en la comprobación read-only queda clasificado como error de auth."""
     await seed_catalog(env)
     env.settings.nowpayments_api_key = FAKE_KEY
     env.container.np = RejectingNp(403)
@@ -176,8 +176,7 @@ async def test_verify_gateway_auth_403_con_diagnostico_de_entorno(env):
         assert result["ok"] is False
         assert result["status"] == "auth_error"
         assert result["http_status"] == 403
-        assert "no pertenece al entorno" in result["hint"]
-        assert "sandbox" in result["hint"]
+        assert result["environment"] == "sandbox"
         assert FAKE_KEY not in result["hint"]
         # Tampoco aquí se creó nada
         assert (await session.execute(select(func.count(Payment.id)))).scalar_one() == 0
@@ -192,7 +191,7 @@ async def test_boton_admin_probar_credenciales_solo_lectura(env, monkeypatch):
     await admin.send("/admin")
     await admin.press("Mantenimiento")
 
-    # Caso sano: autenticación correcta, entorno visible
+    # Caso sano: autenticación correcta, entorno y modo visibles
     await admin.press("Probar credenciales")
     assert "Prueba de credenciales (solo lectura)" in admin.text()
     assert "✅ autenticación correcta" in admin.text()
@@ -200,16 +199,18 @@ async def test_boton_admin_probar_credenciales_solo_lectura(env, monkeypatch):
     assert "api-sandbox.nowpayments.io" in admin.text()
     assert "nunca se muestra" in admin.text()
     assert "no se crea ninguna factura" in admin.text()
+    # v1.2.0: la pasarela simulada queda etiquetada como tal
+    assert "SIMULADA (mock)" in admin.text()
     assert FAKE_KEY not in admin.raw_text()
 
-    # Caso 403 (incidente real): rechazo con pista del entorno
+    # Caso 403 (incidente real): rechazo clasificado
     env.container.np = RejectingNp(403)
     await admin.press("Repetir prueba")
     assert "⛔ rechazada (HTTP 403)" in admin.text()
-    assert "no pertenece al entorno" in admin.text()
+    assert "rechazó la consulta de solo lectura" in admin.text()
     assert FAKE_KEY not in admin.raw_text()
-    # Proveedor en modo mock queda identificado como simulado
-    assert "proveedor simulado" in admin.text()
+    # Sin HPROXY_API_KEY el proveedor queda identificado como sin clave real
+    assert "sin clave real configurada" in admin.text()
 
     # Y no se creó ninguna factura en toda la comprobación
     async with env.sm() as session:
@@ -241,6 +242,52 @@ async def test_cliente_np_mapea_403_a_nperror_sin_exponer_clave(monkeypatch):
             assert exc.status_code == 403
             assert "Invalid api key" in str(exc)
             assert "clave-secreta-de-prueba" not in str(exc)
+    finally:
+        await np.aclose()
+
+
+async def test_sondeo_de_entornos_recomienda_el_cambio(env, monkeypatch):
+    """403 en el entorno configurado + éxito en el otro → recomendación concreta.
+
+    Reproduce el incidente real con transportes por host: la clave funciona
+    contra producción pero el entorno configurado es sandbox. El sondeo es de
+    SOLO LECTURA (GET /merchant/coins) y nunca expone la clave.
+    """
+    import httpx
+
+    from app.integrations.nowpayments import NowPaymentsClient
+    from app.services.orders import OrderService
+    from app.services.payments import PaymentService
+    from app.services.settings_service import SettingsService
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.nowpayments.io":
+            return httpx.Response(200, json={"currencies": ["btc"]})
+        return httpx.Response(403, json={"message": "Invalid api key"})
+
+    transport = httpx.MockTransport(handler)
+    original = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient",
+        lambda **kw: original(transport=transport, **kw),
+    )
+    env.settings.nowpayments_api_key = FAKE_KEY  # clave REAL simulada (solo host)
+    np = NowPaymentsClient(FAKE_KEY, "https://api-sandbox.nowpayments.io/v1")
+    try:
+        async with env.sm() as session:
+            svc = SettingsService(session, env.settings)
+            orders = OrderService(session, env.settings, svc, env.hp, env.notifier, env.container.secret_box)
+            service = PaymentService(session, env.settings, svc, np, env.notifier, orders)
+            result = await service.verify_gateway_auth()
+        assert result["ok"] is False
+        assert result["status"] == "auth_error"
+        assert result["http_status"] == 403
+        # El sondeo del otro entorno (producción) SÍ funcionó con la misma clave
+        assert result["alt_ok"] is True
+        assert result["alt_http_status"] == 200
+        # Recomendación definitiva, sin exponer la clave
+        assert "NOWPAYMENTS_SANDBOX=false" in result["recommendation"]
+        assert FAKE_KEY not in result["recommendation"]
+        assert FAKE_KEY not in result["hint"]
     finally:
         await np.aclose()
 

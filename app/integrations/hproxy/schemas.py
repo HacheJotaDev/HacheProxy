@@ -23,6 +23,12 @@ class ProviderProduct(BaseModel):
     unit: str = "GB"
     state: str | None = None           # active | parked | retired
     available: bool = True
+    # Campo oficial botShelf (spec): «si el producto pertenece al estante del
+    # bot de Telegram (el nuestro y el de cada socio)». False = no vendible
+    # en este bot. Aditivo 2026-08-20: ausente = True (compatibilidad).
+    bot_shelf: bool = True
+    # Campo oficial allowedQuantities: tamaños de pack fijos (si aplica).
+    allowed_quantities: list[int] = Field(default_factory=list)
     min_quantity: int = 1
     max_quantity: int | None = None
     # Costo unitario en céntimos (yourCostCents = tarifa negociada del revendedor)
@@ -79,6 +85,24 @@ class ProviderBalance(BaseModel):
     raw: dict = Field(default_factory=dict)
 
 
+class MeInfo(BaseModel):
+    """GET /api/v1/me — la cuenta actuante + los scopes de la clave.
+
+    v1.2.0: la spec oficial lo describe como la comprobación canónica de
+    «¿está viva mi clave?» (acepta cualquier clave válida, sin requisito de
+    scope). Muestra los permisos concedidos: el flujo de reventa necesita
+    `buy` y `act_as_reseller_customer`.
+    """
+
+    model_config = {"extra": "allow"}
+
+    user_id: str
+    email: str | None = None
+    scopes: list[str] = Field(default_factory=list)
+    daily_spend_cap_cents: int | None = None
+    raw: dict = Field(default_factory=dict)
+
+
 class HProxyError(Exception):
     """Error de la API de HProxy con código legible."""
 
@@ -89,8 +113,24 @@ class HProxyError(Exception):
 
 
 class InsufficientResellerBalance(HProxyError):
-    """402 reseller_balance_insufficient — hay que recargar el balance de revendedor."""
+    """402 reseller_balance_insufficient / insufficient_balance — balance corto.
+
+    Códigos oficiales 402 (spec /api/v1/openapi.json): `insufficient_balance`
+    (monedero propio corto), `key_spend_cap_reached` (tope diario de la
+    clave), `reseller_balance_insufficient` (balance del socio corto — nada
+    que el cliente pueda arreglar) y `customer_credit_insufficient` (el
+    crédito del cliente final es corto — el cliente recarga).
+    """
 
 
 class ProductUnavailable(HProxyError):
-    """409 product_unavailable — producto oculto/retirado del catálogo."""
+    """409 product_unavailable — producto aparcado o fuera del estante del bot."""
+
+
+class ProviderPriceChanged(HProxyError):
+    """409 price_changed — el precio se movió; NO se cobró nada.
+
+    La respuesta lleva el nuevo `amountCents` (spec oficial). El pedido debe
+    volver a cotizarse.
+    """
+
