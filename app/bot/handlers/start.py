@@ -25,10 +25,9 @@ router = Router(name="start")
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext, bundle, user):
     await state.clear()
-    text = texts.WELCOME
-    if bundle.settings.hproxy_api_mode == "mock":
-        text += "\n\n" + texts.MOCK_PROVIDER_NOTE
-    await message.answer(text, reply_markup=main_menu(user.role == "admin"))
+    # v1.3.0: sin notas de modo demostración — el arranque comercial solo es
+    # posible con el proveedor real (ver main.require_live_integrations).
+    await message.answer(texts.WELCOME, reply_markup=main_menu(user.role == "admin"))
 
 
 @router.message(Command("help"))

@@ -1,8 +1,9 @@
 """Punto de entrada: arranca API (uvicorn), bot de Telegram y conciliador.
 
 - Sin BOT_TOKEN: arranca solo la API (útil para health/IPN en pruebas).
-- Clientes en modo mock cuando falten claves API (documentado; no es una
-  integración real funcionando).
+- v1.3.0: SIN simuladores. Si falta una clave o HPROXY_API_MODE no es «live»,
+  el arranque se niega: el entorno comercial nunca opera con datos ficticios
+  (los mocks viven únicamente en las pruebas automatizadas, tests/conftest.py).
 - Un solo proceso y un solo motor de DB: consumo mínimo para VPS de 1-2 GB.
 
 v1.0.2 (BUG-003): las tres tareas de larga duración (api, reconciler, bot)
@@ -17,6 +18,8 @@ from __future__ import annotations
 
 import asyncio
 import signal
+
+from sqlalchemy import select
 
 from app import __version__
 from app.api.main import build_api
@@ -113,10 +116,82 @@ async def run_bot(container: AppContainer) -> None:
         await bot.session.close()
 
 
+def require_live_integrations(settings) -> None:
+    """v1.3.0: el entorno comercial arranca solo con integraciones reales.
+
+    Los simuladores quedan separados por completo de este punto de entrada:
+    si HPROXY_API_MODE no es «live» o falta alguna clave, el proceso no
+    arranca. Así es imposible vender con catálogo, precios, facturas o saldos
+    ficticios como respaldo (los mocks se inyectan solo en las pruebas,
+    tests/conftest.py, que construyen su propio contenedor).
+    """
+    problems = []
+    if settings.hproxy_api_mode != "live":
+        problems.append("HPROXY_API_MODE debe ser «live» (simuladores eliminados del entorno comercial)")
+    if not settings.hproxy_api_key:
+        problems.append("falta HPROXY_API_KEY (proveedor)")
+    if not settings.nowpayments_api_key:
+        problems.append("falta NOWPAYMENTS_API_KEY (pasarela de pago)")
+    if problems:
+        raise RuntimeError(
+            "Arranque cancelado — el entorno comercial exige integraciones reales: "
+            + "; ".join(problems)
+            + ". Revisa el .env y vuelve a arrancar."
+        )
+
+
+async def live_startup_verification(container: AppContainer) -> None:
+    """v1.3.0: arranque mostrando exclusivamente información verificada.
+
+    1. Saldo del proveedor: se invalida el valor heredado (posible resto de
+       la era simulada) y se re-verifica contra el proveedor real; si no
+       responde, queda «—» hasta el primer ciclo del conciliador.
+    2. Catálogo: sincronización forzada contra el proveedor real (solo
+       lectura). Todo producto que el proveedor no respalda queda fuera de
+       venta YA, sin esperar a la ventana de 12 h del conciliador; los
+       productos nuevos siguen llegando deshabilitados (aprobación del
+       administrador). Si el proveedor no responde, el menú comercial queda
+       vacío antes que ofrecer algo sin verificar (el conciliador lo
+       recupera solo en cuanto el proveedor responda).
+    """
+    async with container.sessionmaker() as session:
+        bundle = container.bundle(session)
+        await bundle.settings_svc.set("provider_balance_cents", None)
+        try:
+            balance = await container.hproxy.reseller_balance()
+            await bundle.settings_svc.set("provider_balance_cents", balance.balance_cents)
+        except Exception as exc:
+            logger.critical(
+                "Arranque: no se pudo verificar el saldo del proveedor (%s); "
+                "se muestra «—» hasta la primera verificación.", exc,
+            )
+        result = await bundle.catalog.sync_catalog(container.hproxy)
+        if result.get("ok"):
+            logger.info(
+                "Arranque verificado: catálogo real sincronizado (creados %s, "
+                "actualizados %s, remotos %s).",
+                result.get("created"), result.get("updated"), result.get("remote"),
+            )
+        else:
+            logger.critical(
+                "Arranque: no se pudo verificar el catálogo contra el proveedor "
+                "(%s). El menú comercial queda vacío hasta que el proveedor "
+                "responda (el conciliador reintenta cada ciclo).",
+                result.get("error"),
+            )
+            from app.db.models import Product
+
+            for row in (await bundle.session.execute(select(Product))).scalars():
+                row.available = False
+        await session.commit()
+
+
 async def main() -> None:
     settings = get_settings()
     setup_logging(settings.log_level)
     logger.info("HacheProxy v%s arrancando (env=%s)", __version__, settings.app_env)
+    # v1.3.0: sin simuladores — sin integraciones reales no hay arranque.
+    require_live_integrations(settings)
     for problem in settings.validate_runtime():
         logger.warning("Configuración: %s", problem)
 
@@ -127,28 +202,22 @@ async def main() -> None:
         await SettingsService(session, settings).ensure_defaults()
         await session.commit()
 
-    # ---- Clientes de integración (mock si faltan claves) ----
-    from app.integrations.hproxy import HProxyClient, MockHProxyClient
-    from app.integrations.nowpayments import MockNowPaymentsClient, NowPaymentsClient
+    # ---- Clientes de integración: SOLO reales (v1.3.0) ----
+    # Sin clave o sin modo «live» el arranque ya se negó arriba
+    # (require_live_integrations): aquí no existe respaldo simulado.
+    from app.integrations.hproxy import HProxyClient
+    from app.integrations.nowpayments import NowPaymentsClient
 
-    if settings.hproxy_api_mode == "live" and settings.hproxy_api_key:
-        hproxy = HProxyClient(settings.hproxy_api_key, settings.hproxy_api_base_url)
-        logger.info("HProxy: cliente REAL (%s)", settings.hproxy_api_base_url)
-    else:
-        hproxy = MockHProxyClient()
-        logger.warning("HProxy: MODO MOCK (datos simulados, sin dinero real)")
+    hproxy = HProxyClient(settings.hproxy_api_key, settings.hproxy_api_base_url)
+    logger.info("HProxy: cliente REAL (%s)", settings.hproxy_api_base_url)
 
-    if settings.nowpayments_api_key:
-        np = NowPaymentsClient(settings.nowpayments_api_key, settings.nowpayments_base_url)
-        # v1.1.1 (ERROR-403): el entorno queda visible en el log; un mismatch
-        # clave↔entorno es la causa nº1 de «403 Invalid api key».
-        logger.info(
-            "NOWPayments: cliente REAL · entorno=%s (%s)",
-            settings.nowpayments_environment, settings.nowpayments_base_url,
-        )
-    else:
-        np = MockNowPaymentsClient()
-        logger.warning("NOWPayments: MODO MOCK (facturas simuladas)")
+    # v1.1.1 (ERROR-403): el entorno queda visible en el log; un mismatch
+    # clave↔entorno es la causa nº1 de «403 Invalid api key».
+    np = NowPaymentsClient(settings.nowpayments_api_key, settings.nowpayments_base_url)
+    logger.info(
+        "NOWPayments: cliente REAL · entorno=%s (%s)",
+        settings.nowpayments_environment, settings.nowpayments_base_url,
+    )
 
     # ---- Notificador ----
     notifier: NullNotifier | TelegramNotifier = NullNotifier()
@@ -166,6 +235,10 @@ async def main() -> None:
         secret_box=SecretBox(settings.data_encryption_key or None),
     )
     container.stop_event = asyncio.Event()
+
+    # v1.3.0: arranque verificado — saldo y catálogo reales antes de servir:
+    # purga restos de la era simulada del menú comercial y del panel.
+    await live_startup_verification(container)
 
     api = build_api(container)
 

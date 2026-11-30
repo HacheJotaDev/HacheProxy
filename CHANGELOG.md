@@ -2,6 +2,39 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.3.0] — 2026-11-30
+
+Preparación definitiva para producción: separación total de simuladores.
+
+- **Arranque solo con integraciones reales**: si `HPROXY_API_MODE` no es
+  `live` o faltan `HPROXY_API_KEY` / `NOWPAYMENTS_API_KEY`, el proceso se niega
+  a arrancar. El entorno comercial ya no tiene respaldo simulado bajo ninguna
+  condición (antes: fallback silencioso a catálogo, facturas y saldos
+  ficticios). Los simuladores quedan únicamente en las pruebas automatizadas.
+- **Arranque verificado (solo lectura)**: al iniciar, el saldo del proveedor
+  se invalida y se re-verifica contra el proveedor real (si no responde,
+  muestra «—») y el catálogo se sincroniza de inmediato: todo producto que el
+  proveedor real no respalda (restos del catálogo demo) queda fuera de venta
+  sin esperar la ventana de 12 h del conciliador. Si el proveedor no responde
+  al arrancar, el menú comercial queda vacío antes que ofrecer algo sin
+  verificar (el conciliador lo recupera cada ciclo). Los productos nuevos
+  siguen llegando deshabilitados (aprobación del administrador).
+- **Menú comercial sin referencias ficticias**: eliminado el aviso de «modo
+  demostración» de `/start` (ya inalcanzable) y su texto; el menú muestra
+  exclusivamente información verificada.
+- Aviso adelantado en `validate_runtime()` de producción con simuladores o sin
+  clave de NOWPayments.
+- Revisión verificada (sin cambios necesarios) de conciliación, facturación,
+  cancelaciones e idempotencia: transiciones atómicas, IPN firmado con
+  deduplicación, re-verificación por `GET /payment/{id}`, pago parcial a
+  revisión, `Idempotency-Key` estable en el proveedor, reversión de crédito en
+  reembolsos; en modo live la cotización del proveedor es obligatoria y sin
+  importe reconocido el pedido pasa a revisión (el cliente real nunca devuelve
+  cotizaciones sin importe).
+- `LIVE_ORDERS_ENABLED` sigue desactivado por defecto y sin autoactivación;
+  no se tocan credenciales, `.env`, claves de cifrado ni volúmenes.
+- Suite: 159 pruebas (5 nuevas regresiones v1.3.0), 1 omitida (PostgreSQL real).
+
 ## [1.2.1] — 2026-11-30
 
 - Corregido un callejón sin salida en la primera compra sin dominio: sin lista

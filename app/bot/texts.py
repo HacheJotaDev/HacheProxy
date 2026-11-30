@@ -28,10 +28,8 @@ WELCOME = (
 
 MENU_TITLE = "<b>Menú principal</b>\n\n¿Qué quieres hacer?"
 
-MOCK_PROVIDER_NOTE = (
-    "⚠️ <i>Modo demostración: el catálogo procede de un proveedor simulado y las "
-    "facturas no mueven dinero real.</i>"
-)
+# v1.3.0: MOCK_PROVIDER_NOTE se eliminó del entorno comercial — el arranque ya
+# se niega sin integraciones reales, así que el menú no menciona simuladores.
 
 LIVE_DISABLED_NOTE = (
     "ℹ️ <i>Pre-activación: el pago queda registrado correctamente, pero el "

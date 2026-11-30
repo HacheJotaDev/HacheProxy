@@ -36,7 +36,9 @@ async def test_menu_principal_y_pantallas_informativas(env, monkeypatch):
     client = await make_client(env, monkeypatch, 111)
     await client.start()
     assert "HacheProxy" in client.text()
-    assert "proveedor simulado" in client.text()  # aviso de modo demostración
+    # v1.3.0: sin aviso de modo demostración en el menú comercial (el arranque
+    # ya se niega sin integraciones reales; los mocks viven solo en pruebas).
+    assert "simulado" not in client.text()
     assert client.has_button("Comprar proxies")
 
     # Guía: pantalla informativa con retorno

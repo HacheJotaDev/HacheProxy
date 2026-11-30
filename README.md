@@ -10,10 +10,11 @@ pagos en criptomonedas vía **NOWPayments**.
 - Sistema objetivo: Ubuntu 24.04 LTS · funcionamiento 24/7 con Docker Compose
 - Idioma: español · Moneda comercial: USD (dinero operado en céntimos enteros)
 
-> **Estado comercial**: el proyecto se entrega con `LIVE_ORDERS_ENABLED=false` y
-> proveedores en modo simulado. No hay operaciones reales hasta que completes la
-> aprobación de revendedor con HProxy, configures tus claves y actives el gate
-> comercial desde el panel (ver "Activación a producción").
+> **Estado comercial**: la app arranca **solo con integraciones reales**
+> (`HPROXY_API_MODE=live` + claves de HProxy y NOWPayments; v1.3.0). El
+> aprovisionamiento real permanece desactivado (`LIVE_ORDERS_ENABLED=false`)
+> hasta que actives el gate comercial desde el panel (ver "Activación a
+> producción"). Los simuladores viven únicamente en las pruebas automatizadas.
 
 ---
 
@@ -53,9 +54,9 @@ Modelo de dinero (verificado en la documentación de HProxy):
 
 **Cliente**: 🛒 Comprar proxies · 📦 Mis productos · 💳 Pagos y facturas · 🧾 Historial de pedidos · 👤 Mi cuenta · 🛟 Soporte (con contacto directo vía `SUPPORT_USERNAME`) · 📖 Guía de uso · 📜 Términos
 
-Cada pantalla tiene salida («‹ Volver» / «‹‹ Menú principal»), todo flujo con pasos se puede cancelar, `/cancel` corta cualquier operación y las funciones simuladas se identifican como tales.
+Cada pantalla tiene salida («‹ Volver» / «‹‹ Menú principal»), todo flujo con pasos se puede cancelar, `/cancel` corta cualquier operación y el menú comercial muestra exclusivamente información verificada contra el proveedor (v1.3.0: sin datos simulados).
 
-**Administrador** (`/admin`, solo `ADMIN_IDS`): 📊 Dashboard (ingresos hoy/7d/30d, bruto/neto, costos, comisiones) · 🚨 Incidencias (pedidos en revisión, tickets con Responder/Cerrar, reportes de abuso) · 🧮 Precios y recargos · 🗂 Catálogo (habilitar/recargo por producto) · 👥 Clientes (suspender con motivo / reactivar) · 🔧 Mantenimiento (LIVE_ORDERS con pre-vuelo de solo lectura, balance simulado/comercial, sincronización, prueba de credenciales con sondeo de ambos entornos de NOWPayments y GET /me de HProxy) · 📤 Exportar CSV · 📝 Auditoría
+**Administrador** (`/admin`, solo `ADMIN_IDS`): 📊 Dashboard (ingresos hoy/7d/30d, bruto/neto, costos, comisiones) · 🚨 Incidencias (pedidos en revisión, tickets con Responder/Cerrar, reportes de abuso) · 🧮 Precios y recargos · 🗂 Catálogo (habilitar/recargo por producto) · 👥 Clientes (suspender con motivo / reactivar) · 🔧 Mantenimiento (LIVE_ORDERS con pre-vuelo de solo lectura, balance comercial verificado contra el proveedor, sincronización, prueba de credenciales con sondeo de ambos entornos de NOWPayments y GET /me de HProxy) · 📤 Exportar CSV · 📝 Auditoría
 
 ---
 
@@ -64,13 +65,15 @@ Cada pantalla tiene salida («‹ Volver» / «‹‹ Menú principal»), todo f
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
-cp .env.example .env          # sin claves → modo mock completo (sin dinero real)
-python -m app.main            # API en :8000 + conciliador (bot deshabilitado sin BOT_TOKEN)
-pytest                        # 153 pruebas (1 omitida: PostgreSQL real)
+cp .env.example .env          # plantilla de variables
+pytest                        # suite completa con simuladores (sin red ni dinero)
 ```
 
-Sin claves API todo funciona en **modo mock** (catálogo y facturas simuladas, claramente
-marcadas como demo). Esto permite probar el flujo completo de punta a punta sin riesgo.
+**v1.3.0: sin simuladores en la app.** `python -m app.main` exige
+`HPROXY_API_MODE=live` con `HPROXY_API_KEY` y `NOWPAYMENTS_API_KEY` configuradas:
+sin integraciones reales el arranque se niega (no hay catálogo, precios, facturas
+ni saldos ficticios de respaldo). El ciclo completo se prueba sin riesgo en la
+suite automatizada (`tests/conftest.py` inyecta los simuladores; nada más).
 
 ## Despliegue en VPS (Ubuntu 24.04)
 
@@ -84,6 +87,24 @@ sudo bash scripts/install.sh    # build + up + migraciones
 
 Detalles en `docs/instalacion.md`. Consumo estimado: app ~120 MB + PostgreSQL ~200 MB
 (configuración ajustada incluida en docker-compose para VPS de 1-2 GB).
+
+---
+
+## Activación a producción
+
+1. `.env` (la actualización de código nunca lo toca): `HPROXY_API_MODE=live`,
+   `HPROXY_API_KEY`, `NOWPAYMENTS_API_KEY` (+ `NOWPAYMENTS_SANDBOX=false` para
+   cobrar de verdad). Sin esto, **primero** edita `.env` y **después** lanza
+   `scripts/update.sh` — al arrancar con simuladores la app se niega a iniciar.
+2. Arranque verificado (automático): el saldo del proveedor se re-verifica y el
+   catálogo se sincroniza contra el proveedor real; lo que el proveedor no
+   respalda queda fuera de venta. Los productos nuevos llegan deshabilitados:
+   habilítalos en `/admin → Catálogo`.
+3. Gate comercial: `/admin → Mantenimiento → Aprovisionamiento` (pre-vuelo de
+   solo lectura con tus credenciales). Hasta activarlo, los pagos se registran
+   pero el aprovisionamiento real queda en revisión.
+4. Saldo de revendedor en HProxy: recárgalo desde el panel del proveedor; el bot
+   alerta si baja del umbral configurado.
 
 ---
 

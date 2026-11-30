@@ -216,12 +216,12 @@ async def test_run_bot_long_polling_con_cliente_simulado(env, fake_telegram, cap
     assert any("Bot autenticado como @HacheProxyBot" in m for m in msgs), msgs
 
     # Respuesta del /start: menú principal con texto de bienvenida.
-    # v1.1: en modo mock la bienvenida añade el aviso de funciones simuladas
-    # (requisito: las funciones simuladas se identifican claramente).
+    # v1.3.0: la bienvenida ya no menciona simuladores — el arranque comercial
+    # solo es posible con el proveedor real (main.require_live_integrations).
     send = next(m for n, m in session.calls if n == "SendMessage")
     assert send.chat_id == ADMIN_TG_ID
     assert send.text.startswith(texts.WELCOME)
-    assert "proveedor simulado" in send.text
+    assert send.text == texts.WELCOME
     assert send.reply_markup is not None
 
 

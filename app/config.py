@@ -161,8 +161,13 @@ class Settings(BaseSettings):
                 problems.append("BOT_TOKEN vacío en producción")
             if not self.database_url.startswith("postgresql"):
                 problems.append("DATABASE_URL debe ser PostgreSQL en producción")
+            if self.hproxy_api_mode != "live":
+                # v1.3.0: el arranque se niega con simuladores; aviso adelantado.
+                problems.append("HPROXY_API_MODE=mock en producción: el arranque se niega (v1.3.0)")
             if self.hproxy_api_mode == "live" and not self.hproxy_api_key:
                 problems.append("HPROXY_API_MODE=live sin HPROXY_API_KEY")
+            if not self.nowpayments_api_key:
+                problems.append("Falta NOWPAYMENTS_API_KEY en producción: el arranque se niega (v1.3.0)")
             if not self.nowpayments_sandbox and not self.nowpayments_ipn_secret:
                 problems.append("NOWPayments en producción sin IPN secret: las notificaciones no serán verificables")
             if self.public_base_url and not self.nowpayments_ipn_path_token:

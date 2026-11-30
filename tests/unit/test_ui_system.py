@@ -173,9 +173,14 @@ def test_identidad_de_marca_coherente():
     assert texts.BRAND == "HacheProxy"
 
 
-def test_avisos_de_modo_simulado_existen_y_se_identifican():
-    """Las funciones simuladas se identifican claramente como tales."""
-    assert "simulado" in texts.MOCK_PROVIDER_NOTE
+def test_avisos_comerciales_sin_referencias_simuladas():
+    """v1.3.0: el menú comercial no menciona modos simulados.
+
+    El aviso de proveedor simulado se eliminó del entorno comercial (el
+    arranque se niega sin integraciones reales); solo queda el aviso honesto
+    de pre-activación cuando el aprovisionamiento real está apagado.
+    """
+    assert not hasattr(texts, "MOCK_PROVIDER_NOTE")
     assert "Pre-activación" in texts.LIVE_DISABLED_NOTE
     assert "deshabilitado" in texts.LIVE_DISABLED_NOTE
 
