@@ -1,0 +1,18 @@
+[project]
+name = "hj-proxy-store"
+version = "1.0.0"
+description = "Bot profesional de Telegram para la comercialización legítima de proxies (modelo de reventa bajo demanda) — proveedor HProxy, pagos NOWPayments."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "Proprietary" }
+authors = [{ name = "HacheJotaDev" }]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.coverage.run]
+source = ["app"]
+omit = ["alembic/*", "tests/*"]

@@ -1,0 +1,145 @@
+"""Configuración central vía Pydantic Settings (variables de entorno / .env).
+
+Reglas:
+- Ningún secreto en el código: todo llega por entorno.
+- En producción (APP_ENV=production) se exigen los valores críticos.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from functools import lru_cache
+from typing import Literal
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # --- Núcleo ---
+    app_env: Literal["development", "staging", "production"] = "development"
+    log_level: str = "INFO"
+
+    # --- Bot de Telegram ---
+    bot_token: str = ""
+    admin_ids: str = ""
+    bot_webhook_enabled: bool = False
+    bot_webhook_path: str = "/webhook/telegram"
+    bot_webhook_secret: str = ""
+
+    # --- API interna ---
+    api_host: str = "0.0.0.0"
+    api_port: int = 8000
+    public_base_url: str = ""
+
+    # --- Base de datos ---
+    database_url: str = "sqlite+aiosqlite:///./hj_proxy_store_dev.db"
+
+    # --- HProxy ---
+    hproxy_api_key: str = ""
+    hproxy_api_mode: Literal["mock", "live"] = "mock"
+    hproxy_api_base_url: str = "https://hproxy.com/api/v1"
+    hproxy_customer_prefix: str = "tg"
+
+    # --- NOWPayments ---
+    nowpayments_api_key: str = ""
+    nowpayments_ipn_secret: str = ""
+    nowpayments_sandbox: bool = True
+    nowpayments_ipn_path: str = "/webhook/nowpayments"
+    nowpayments_ipn_path_token: str = ""
+
+    # --- Comercio ---
+    markup_percent: Decimal = Decimal("100")
+    live_orders_enabled: bool = False
+    price_drift_tolerance_percent: Decimal = Decimal("0")
+    payment_expiry_hours: int = 24
+
+    # --- Operación ---
+    reconcile_interval_minutes: int = 10
+    catalog_sync_hours: int = 12
+    rate_limit_per_minute: int = 30
+    max_open_orders_per_user: int = 3
+    max_order_amount_cents: int = 50000
+    daily_purchase_limit_cents: int = 100000
+
+    # --- Seguridad ---
+    data_encryption_key: str = ""
+
+    # --- Contacto ---
+    support_username: str = ""
+
+    # ---------- Propiedades derivadas ----------
+
+    @property
+    def admin_id_list(self) -> list[int]:
+        out: list[int] = []
+        for chunk in (self.admin_ids or "").replace(";", ",").split(","):
+            chunk = chunk.strip()
+            if chunk.isdigit():
+                out.append(int(chunk))
+        return out
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env == "production"
+
+    @property
+    def nowpayments_base_url(self) -> str:
+        if self.nowpayments_sandbox:
+            return "https://api-sandbox.nowpayments.io/v1"
+        return "https://api.nowpayments.io/v1"
+
+    @property
+    def ipn_callback_url(self) -> str | None:
+        """URL de IPN de NOWPayments: base pública + ruta + token de ruta.
+
+        La firma HMAC sigue siendo la primera barrera; el token aleatorio en la
+        ruta evita escaneos de bots genéricos contra el endpoint.
+        """
+        if not self.public_base_url:
+            return None
+        base = self.public_base_url.rstrip("/")
+        token_part = f"/{self.nowpayments_ipn_path_token}" if self.nowpayments_ipn_path_token else ""
+        return f"{base}{self.nowpayments_ipn_path}{token_part}"
+
+    @property
+    def telegram_webhook_url(self) -> str | None:
+        if not self.public_base_url:
+            return None
+        return f"{self.public_base_url.rstrip('/')}{self.bot_webhook_path}"
+
+    def reseller_customer_id(self, telegram_id: int) -> str:
+        """Identificador estable del cliente final ante HProxy (<=64 chars)."""
+        return f"{self.hproxy_customer_prefix}-{telegram_id}"
+
+    def validate_runtime(self) -> list[str]:
+        """Advertencias/errores de configuración que no impiden arrancar en dev."""
+        problems: list[str] = []
+        if self.is_production:
+            if not self.bot_token:
+                problems.append("BOT_TOKEN vacío en producción")
+            if not self.database_url.startswith("postgresql"):
+                problems.append("DATABASE_URL debe ser PostgreSQL en producción")
+            if not self.public_base_url.startswith("https://"):
+                problems.append("PUBLIC_BASE_URL debe ser HTTPS en producción (webhooks)")
+            if self.hproxy_api_mode == "live" and not self.hproxy_api_key:
+                problems.append("HPROXY_API_MODE=live sin HPROXY_API_KEY")
+            if not self.nowpayments_sandbox and not self.nowpayments_ipn_secret:
+                problems.append("NOWPayments en producción sin IPN secret: las notificaciones no serán verificables")
+        return problems
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+def build_settings(_env_file=None, **overrides) -> Settings:
+    """Fábrica para pruebas: permite sobrescribir campos sin tocar el entorno."""
+    return Settings(_env_file=_env_file, **overrides)

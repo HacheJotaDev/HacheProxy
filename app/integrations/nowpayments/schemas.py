@@ -1,0 +1,70 @@
+"""Esquemas Pydantic para NOWPayments (API v1).
+
+Basado en la documentación oficial (https://nowpayments.io/api y su referencia
+Postman). Parsing tolerante: los payloads se guardan crudos en webhook_events.
+"""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, Field
+
+
+class NpInvoice(BaseModel):
+    """Respuesta de POST /v1/invoice (campos conocidos; extra permitido)."""
+
+    model_config = {"extra": "allow"}
+
+    invoice_id: str
+    invoice_url: str | None = None
+    order_id: str | None = None
+    price_amount: float | None = None
+    price_currency: str | None = None
+    pay_currency: str | None = None
+    status: str | None = None
+    created_at: str | None = None
+    expiration_estimate_date: str | None = None
+    raw: dict = Field(default_factory=dict)
+
+
+class NpPayment(BaseModel):
+    """Respuesta de GET /v1/payment/{id} o GET /v1/invoice/{id}."""
+
+    model_config = {"extra": "allow"}
+
+    payment_id: str | None = None
+    invoice_id: str | None = None
+    payment_status: str | None = None
+    status: str | None = None
+    price_amount: float | None = None
+    price_currency: str | None = None
+    pay_amount: float | None = None
+    pay_currency: str | None = None
+    actually_paid: float | None = None
+    outcome_amount: float | None = None
+    outcome_currency: str | None = None
+    order_id: str | None = None
+    raw: dict = Field(default_factory=dict)
+
+    @property
+    def effective_status(self) -> str:
+        return (self.payment_status or self.status or "unknown").lower()
+
+
+class NpMinAmount(BaseModel):
+    model_config = {"extra": "allow"}
+
+    min_amount: float
+    currency_from: str | None = None
+    currency_to: str | None = None
+
+
+class NpCurrencies(BaseModel):
+    model_config = {"extra": "allow"}
+
+    currencies: list[str] = Field(default_factory=list)
+
+
+class NpError(Exception):
+    def __init__(self, message: str, status_code: int | None = None):
+        self.status_code = status_code
+        super().__init__(message)

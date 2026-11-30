@@ -1,0 +1,115 @@
+"""Tareas periódicas de conciliación (una sola asyncio task, consumo mínimo).
+
+Cada ciclo (RECONCILE_INTERVAL_MINUTES):
+1. Re-verifica pagos abiertos contra la API de NOWPayments (nunca confía solo en IPN).
+2. Consulta órdenes en aprovisionamiento demoradas (polling de GET /orders/{id}).
+3. Cancela pedidos awaiting_payment vencidos.
+4. Sincroniza el balance del proveedor y alerta si es insuficiente.
+5. Sincroniza el catálogo si está desactualizado.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+
+from sqlalchemy import func, select
+
+from app.logging_setup import get_logger
+from app.services.container import AppContainer
+from app.services import audit
+
+logger = get_logger(__name__)
+
+
+class Reconciler:
+    def __init__(self, container: AppContainer):
+        self.container = container
+        self._stop = asyncio.Event()
+        self._last_catalog_sync: datetime | None = None
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    async def run_forever(self) -> None:
+        interval = max(60, self.container.settings.reconcile_interval_minutes * 60)
+        logger.info("Conciliador iniciado (intervalo %ss)", interval)
+        # Primer ciclo rápido para recuperar reinicios
+        await self._safe_tick()
+        while not self._stop.is_set():
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=interval)
+            except asyncio.TimeoutError:
+                pass
+            await self._safe_tick()
+
+    async def _safe_tick(self) -> None:
+        try:
+            await self.tick()
+        except Exception:
+            logger.exception("Ciclo de conciliación falló (se reintenta en el próximo ciclo)")
+
+    async def tick(self) -> dict:
+        report: dict = {}
+        async with self.container.sessionmaker() as session:
+            bundle = self.container.bundle(session)
+
+            report["payments"] = await bundle.payments.reconcile_pending()
+
+            # Órdenes en aprovisionamiento demoradas: poll de estado del proveedor
+            stuck = await bundle.orders.stuck_provisioning(older_than_minutes=3)
+            polled = 0
+            for order in stuck:
+                await bundle.orders.poll_provider_order(order)
+                polled += 1
+            report["provisioning_polled"] = polled
+
+            # Pedidos vencidos sin pago
+            report["expired_cancelled"] = await bundle.payments.expire_stale_orders()
+
+            # Balance del proveedor + alerta de insuficiencia
+            report["balance"] = await self._sync_provider_balance(bundle)
+
+            # Catálogo por antigüedad
+            report["catalog"] = await self._maybe_sync_catalog(bundle)
+
+            await session.commit()
+        return report
+
+    async def _sync_provider_balance(self, bundle) -> dict:
+        try:
+            balance = await self.container.hproxy.reseller_balance()
+        except Exception as exc:
+            logger.warning("No se pudo leer el balance del proveedor: %s", exc)
+            return {"ok": False}
+        current = await bundle.settings_svc.get_provider_balance_cents()
+        await bundle.settings_svc.set("provider_balance_cents", balance.balance_cents)
+        threshold = await bundle.settings_svc.get_provider_min_balance_cents()
+        alerted = bool(await bundle.settings_svc.get("provider_low_balance_alerted", False))
+        if balance.balance_cents < threshold and not alerted:
+            await bundle.notifier.admin_alert(
+                f"🚨 SALDO DEL PROVEEDOR INSUFICIENTE: {balance.balance_cents / 100:.2f} USD "
+                f"(umbral {threshold / 100:.2f}). Los pedidos pasarán a revisión si se agota."
+            )
+            await bundle.settings_svc.set("provider_low_balance_alerted", True)
+        elif balance.balance_cents >= threshold and alerted:
+            await bundle.settings_svc.set("provider_low_balance_alerted", False)
+            await bundle.notifier.admin_alert("✅ Saldo del proveedor restaurado por encima del umbral.")
+        return {"ok": True, "balance_cents": balance.balance_cents, "previous": current}
+
+    async def _maybe_sync_catalog(self, bundle) -> dict:
+        hours = int(await bundle.settings_svc.get("catalog_auto_sync_hours", 12) or 12)
+        from app.db.models import Product
+
+        res = await bundle.session.execute(select(func.max(Product.last_synced_at)))
+        last = res.scalar_one_or_none()
+        now = datetime.now(timezone.utc)
+        if last is not None:
+            if last.tzinfo is None:  # SQLite devuelve datetimes naive
+                last = last.replace(tzinfo=timezone.utc)
+            if (now - last).total_seconds() < hours * 3600:
+                return {"ok": True, "skipped": True}
+        result = await bundle.catalog.sync_catalog(self.container.hproxy)
+        if result.get("ok"):
+            self._last_catalog_sync = now
+        return result
