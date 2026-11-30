@@ -2,6 +2,15 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.2.1] — 2026-11-30
+
+- Corregido un callejón sin salida en la primera compra sin dominio: sin lista
+  de monedas configurada (valor por defecto de la tienda) y sin
+  `PUBLIC_BASE_URL`, el selector de moneda no aparecía y el pago directo no
+  podía completarse. Ahora se ofrecen las monedas del comercio consultando la
+  pasarela (`GET /merchant/coins`, solo lectura), también al reintentar tras un
+  importe mínimo o una moneda obligatoria. Regresión incluida (suite: 154).
+
 ## [1.2.0] — 2026-11-30
 
 Preparación integral para el lanzamiento comercial. Auditoría EXHAUSTIVA

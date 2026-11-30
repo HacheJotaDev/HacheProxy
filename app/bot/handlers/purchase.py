@@ -361,10 +361,14 @@ async def accept_terms(call: CallbackQuery, callback_data: ConfCB, bundle, user,
         return
 
     currencies = await bundle.settings_svc.get_enabled_currencies()
+    # v1.2.0: sin PUBLIC_BASE_URL no hay IPN; el pago se hace a una dirección
+    # directa y exige moneda explícita (sin «auto»).
+    has_public_url = bool(bundle.settings.public_base_url)
+    if not currencies and not has_public_url:
+        # Sin lista propia configurada y sin dominio (pago directo): se ofrecen
+        # las monedas que acepta la cuenta según la pasarela (solo lectura).
+        currencies = await bundle.payments.merchant_currencies_safe()
     if currencies:
-        # v1.2.0: sin PUBLIC_BASE_URL no hay IPN; el pago se hace a una
-        # dirección directa y exige moneda explícita (sin «auto»).
-        has_public_url = bool(bundle.settings.public_base_url)
         await state.set_state(PurchaseStates.waiting_currency)
         await safe_edit(
             call.message,
@@ -377,6 +381,18 @@ async def accept_terms(call: CallbackQuery, callback_data: ConfCB, bundle, user,
                      "fija y hay que elegir moneda."
             ),
             currency_keyboard(product.id, currencies, allow_auto=has_public_url),
+        )
+        await call.answer()
+        return
+    if not has_public_url:
+        # Sin dominio y sin monedas disponibles en ningún sitio: sin salida.
+        # Se avisa sin crear ningún pedido colgado.
+        await safe_edit(
+            call.message,
+            "⛔ La tienda no tiene criptomonedas habilitadas todavía y sin "
+            "dominio público hay que elegir una. Avisa al administrador "
+            "(no se ha creado ningún pedido).",
+            back_home(),
         )
         await call.answer()
         return
@@ -435,6 +451,9 @@ async def _create_order_and_invoice(
         # vuelve a mostrarse la selección de moneda para elegir otra.
         currencies = await bundle.settings_svc.get_enabled_currencies()
         has_public_url = bool(bundle.settings.public_base_url)
+        if not currencies and not has_public_url:
+            # Sin lista propia y sin dominio: monedas de la pasarela (solo lectura)
+            currencies = await bundle.payments.merchant_currencies_safe()
         suffix = (
             "Puedes elegir otra criptomoneda o dejar que se determine al abrir la factura:"
             if has_public_url
@@ -451,6 +470,8 @@ async def _create_order_and_invoice(
         # v1.2.0: sin PUBLIC_BASE_URL no hay IPN: pago directo con dirección
         # fija y moneda explícita obligatoria (no existe «auto»).
         currencies = await bundle.settings_svc.get_enabled_currencies()
+        if not currencies:
+            currencies = await bundle.payments.merchant_currencies_safe()
         await safe_edit(
             call.message,
             f"ℹ️ {esc(str(exc))}",

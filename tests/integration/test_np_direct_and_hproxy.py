@@ -243,3 +243,33 @@ async def test_mantenimiento_etiqueta_saldo_simulado_y_entorno(env, monkeypatch)
     assert "catálogo DEMO" in admin.text()
     assert "Entorno NOWPayments: sandbox" in admin.text()
     assert "api-sandbox.nowpayments.io" in admin.text()
+
+
+async def test_sin_monedas_configuradas_el_selector_usa_las_de_la_pasarela(env, monkeypatch):
+    """v1.2.1: sin lista de monedas propia y sin dominio, el selector de moneda
+    usa las monedas del comercio según la pasarela (GET /merchant/coins, solo
+    lectura): la primera compra no queda en callejón sin salida."""
+    await seed_catalog(env)
+    env.settings.public_base_url = ""  # sin dominio → pago directo
+    # SIN _enable_currencies: la tienda no tiene monedas configuradas
+
+    client = await make_client(env, monkeypatch, 620)
+    await client.start()
+    await _walk_to_currency_screen(client)
+    assert "Criptomoneda de pago" in client.text()
+    assert "Elegir moneda al pagar" not in client.raw_text()  # sin «auto»
+
+    # El selector ofrece las monedas del comercio (mock: btc/eth/usdt/usdc/xmr/ton)
+    await client.press("BTC")
+    assert "Pago directo generado" in client.text()
+    assert "Dirección de pago" in client.text()
+
+    async with env.sm() as session:
+        payment = (await session.execute(select(Payment))).scalar_one()
+        assert payment.payment_id  # directo: consultable sin webhooks
+        env.np.settle_payment(payment.payment_id, "finished")
+
+    await client.press("Verificar pago")
+    async with env.sm() as session:
+        order = (await session.get(Order, payment.order_id))
+        assert order.status == "completed"

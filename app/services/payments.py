@@ -185,6 +185,20 @@ class PaymentService:
             result["hint"] = f"La pasarela no respondió correctamente: {configured['error']}"
         return result
 
+    async def merchant_currencies_safe(self) -> list[str]:
+        """Monedas habilitadas del comercio según la pasarela (solo lectura).
+
+        GET /merchant/coins (ruta oficial). Se usa para el selector de moneda
+        cuando la tienda no tiene lista propia configurada: la pasarela sabe
+        qué monedas acepta la cuenta. Nunca lanza: ante fallo, lista vacía.
+        """
+        try:
+            res = await self.np.get_merchant_currencies()
+            return [str(c).lower() for c in res.currencies]
+        except NpError as exc:
+            logger.warning("No se pudieron consultar las monedas del comercio: %s", exc)
+            return []
+
     async def create_invoice_for_order(self, order: Order, pay_currency: str | None = None) -> Payment:
         """Genera el pago NOWPayments para un pedido awaiting_payment.
 
