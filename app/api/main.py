@@ -54,7 +54,7 @@ def _last_error(container: AppContainer, name: str) -> str | None:
 
 def build_api(container: AppContainer) -> FastAPI:
     settings = container.settings
-    app = FastAPI(title="HJ Proxy Store", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="HacheProxy", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.get("/health")
     async def health():

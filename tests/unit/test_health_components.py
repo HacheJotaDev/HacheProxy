@@ -7,7 +7,6 @@ estuviera muerto (BUG-003 real en producción).
 
 from __future__ import annotations
 
-import pytest
 from httpx import ASGITransport, AsyncClient
 
 from app.api.main import build_api

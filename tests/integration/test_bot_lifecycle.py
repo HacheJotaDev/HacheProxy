@@ -28,7 +28,7 @@ from app.main import build_bot, run_bot
 from app.services.supervisor import TaskSupervisor
 
 TOKEN = "123456789:AAFakeTokenForLifecycleTest000000000"
-ADMIN_TG_ID = 7656500542
+ADMIN_TG_ID = 1000000001
 
 def make_bot_user() -> dict:
     """Respuesta de getMe completa según la versión de aiogram instalada.
@@ -63,7 +63,7 @@ START_UPDATE = {
             "id": ADMIN_TG_ID,
             "is_bot": False,
             "first_name": "Hache",
-            "username": "hjofc20",
+            "username": "admin_test",
             "language_code": "es",
         },
         "text": "/start",
@@ -215,10 +215,13 @@ async def test_run_bot_long_polling_con_cliente_simulado(env, fake_telegram, cap
     assert any("Bot en modo long polling" in m for m in msgs), msgs
     assert any("Bot autenticado como @HacheProxyBot" in m for m in msgs), msgs
 
-    # Respuesta del /start: menú principal con texto de bienvenida
+    # Respuesta del /start: menú principal con texto de bienvenida.
+    # v1.1: en modo mock la bienvenida añade el aviso de funciones simuladas
+    # (requisito: las funciones simuladas se identifican claramente).
     send = next(m for n, m in session.calls if n == "SendMessage")
     assert send.chat_id == ADMIN_TG_ID
-    assert send.text == texts.WELCOME
+    assert send.text.startswith(texts.WELCOME)
+    assert "proveedor simulado" in send.text
     assert send.reply_markup is not None
 
 

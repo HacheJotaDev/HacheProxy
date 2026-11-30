@@ -88,7 +88,7 @@ class PaymentService:
                 price_amount=float(Decimal(total_cents) / 100),
                 price_currency="usd",
                 order_id=order.number,
-                order_description=f"HJ Proxy Store — pedido {order.number}",
+                order_description=f"HacheProxy — pedido {order.number}",
                 ipn_callback_url=self.settings.ipn_callback_url,
                 success_url=self.settings.public_base_url or None,
                 cancel_url=self.settings.public_base_url or None,
@@ -388,8 +388,6 @@ class PaymentService:
 
     async def expire_stale_orders(self) -> int:
         """Cancela pedidos awaiting_payment vencidos (sin pago verificado)."""
-        from app.services.orders import OrderService  # evita ciclo en import
-
         stale = await self.orders.stale_awaiting_payment(self.settings.payment_expiry_hours)
         cancelled = 0
         for order in stale:

@@ -1,80 +1,141 @@
-"""Textos en español para el bot. Tono profesional y claro. HTML parse mode."""
+"""Textos del bot (español, HTML de Telegram). Sistema de diseño HacheProxy v1.1.
+
+Convenciones visuales (idénticas en Android, iOS y Telegram Desktop):
+- Encabezado de pantalla: "<b>{emoji} {Título}</b>" + línea en blanco.
+- Datos en líneas con viñeta "·"; bloques separados por línea en blanco.
+- Sin caracteres decorativos de dibujo (━━, ▔, …): las líneas en blanco
+  separan; los pies de marca usan un guion largo simple.
+- Emojis: solo uno por encabezado y en botones de navegación principal.
+- Pie de marca (cursiva) únicamente en pantallas de nivel superior.
+- Los textos de funciones simuladas se identifican SIEMPRE como tales.
+"""
 
 from __future__ import annotations
 
-from app.services.settings_service import TERMS_VERSION
+BRAND = "HacheProxy"
+
+# ------------------------------------------------------------------ arranque
 
 WELCOME = (
-    "<b>HJ Proxy Store</b> — tienda de proxies bajo demanda.\n\n"
-    "Compra proxies residenciales, ISP, IPv4, IPv6 y datacenter con pago en "
-    "criptomonedas. El catálogo y los precios provienen directamente del "
-    "proveedor y se aplican en el momento de tu compra.\n\n"
-    "Usa el menú para empezar. Antes de tu primera compra debes aceptar las "
-    "condiciones de uso."
+    "<b>🌐 {brand}</b>\n"
+    "<i>Proxies bajo demanda, con entrega directa en Telegram.</i>\n\n"
+    "Compra proxies residenciales, ISP, IPv4 e IPv6 con pago en criptomonedas. "
+    "Eliges el producto, aceptas la cotización y recibes la entrega en este chat. "
+    "Los precios provienen del proveedor y quedan fijados en el momento de tu compra.\n\n"
+    "Empieza con <b>🛒 Comprar proxies</b>. Para tu primera compra deberás aceptar "
+    "las condiciones de uso."
+).format(brand=BRAND)
+
+MENU_TITLE = "<b>Menú principal</b>\n\n¿Qué quieres hacer?"
+
+MOCK_PROVIDER_NOTE = (
+    "⚠️ <i>Modo demostración: el catálogo procede de un proveedor simulado y las "
+    "facturas no mueven dinero real.</i>"
 )
 
-MENU_TITLE = "¿Qué quieres hacer?"
+LIVE_DISABLED_NOTE = (
+    "ℹ️ <i>Pre-activación: el pago queda registrado correctamente, pero el "
+    "aprovisionamiento real permanece deshabilitado hasta la apertura comercial.</i>"
+)
+
+# ------------------------------------------------------------------ contenido
 
 TERMS_TEXT = (
-    "<b>Condiciones de uso</b> (versión {version})\n\n"
-    "1. <b>Uso legítimo</b>: el servicio está destinado exclusivamente a usos "
-    "legítimos y autorizados (p. ej. análisis de datos públicos, verificación de "
-    "anuncios, pruebas de aplicaciones).\n"
-    "2. <b>Prohibiciones</b>: intrusiones o intentos de acceso no autorizado, "
-    "robo o suplantación de credenciales, fraude, spam, distribución de malware, "
-    "evasión de controles de seguridad, actividad ilegal según tu jurisdicción.\n"
-    "3. <b>Responsabilidad</b>: eres el único responsable del uso que des a los "
-    "proxies adquiridos. El incumplimiento provoca suspensión de la cuenta sin "
-    "derecho a reembolso de consumos.\n"
-    "4. <b>Pagos</b>: los pagos se procesan en criptomonedas vía NOWPayments. "
-    "Un pedido solo se procesa tras la verificación del pago mediante mecanismos "
-    "oficiales; capturas de pantalla no son confirmaciones válidas.\n"
-    "5. <b>Precios y disponibilidad</b>: precios y disponibilidad provienen del "
-    "proveedor y pueden variar; la cotización de tu pedido queda fijada al "
-    "aceptar estas condiciones.\n"
-    "6. <b>Reembolsos</b>: solicitudes por errores de aprovisionamiento "
-    "imputables a la tienda se tramitan por soporte. No hay reembolso por GB "
-    "consumido.\n"
-    "7. <b>Reporte de abuso</b>: canal disponible vía soporte. Los casos "
-    "sospechosos pasan a revisión.\n\n"
-    "Al aceptar, confirmas haber leído y aceptado esta versión vigente."
+    "<b>📜 Condiciones de uso</b> — versión {version}\n\n"
+    "<b>1 · Uso legítimo</b>\n"
+    "El servicio se destina exclusivamente a usos legítimos y autorizados "
+    "(análisis de datos públicos, verificación de anuncios, pruebas de aplicaciones).\n\n"
+    "<b>2 · Prohibiciones</b>\n"
+    "Intrusiones o accesos no autorizados, robo o suplantación de credenciales, "
+    "fraude, spam, distribución de malware, evasión de controles de seguridad y "
+    "cualquier actividad ilegal en tu jurisdicción.\n\n"
+    "<b>3 · Responsabilidad</b>\n"
+    "Eres el único responsable del uso que des a los proxies adquiridos. El "
+    "incumplimiento provoca la suspensión de la cuenta sin derecho a reembolso "
+    "de los consumos.\n\n"
+    "<b>4 · Pagos</b>\n"
+    "Los pagos se procesan en criptomonedas vía NOWPayments. Un pedido solo se "
+    "procesa tras la verificación del pago mediante mecanismos oficiales; una "
+    "captura de pantalla no es confirmación válida.\n\n"
+    "<b>5 · Precios y disponibilidad</b>\n"
+    "Precios y disponibilidad provienen del proveedor y pueden variar; la "
+    "cotización de tu pedido queda fijada al aceptar estas condiciones.\n\n"
+    "<b>6 · Reembolsos</b>\n"
+    "Las solicitudes por errores de aprovisionamiento imputables a la tienda se "
+    "tramitan por soporte. No hay reembolso por GB consumido.\n\n"
+    "<b>7 · Reporte de abuso</b>\n"
+    "Canal disponible a través de soporte. Los casos sospechosos pasan a revisión."
 )
 
 GUIDE_TEXT = (
-    "<b>Guía de uso</b>\n\n"
-    "1. <b>Comprar</b>: entra en «Comprar proxies», elige categoría y producto, "
-    "la cantidad permitida (se respetan mínimos y máximos del proveedor) y "
-    "revisa el resumen con el precio final.\n"
-    "2. <b>Pagar</b>: acepta las condiciones, se genera una factura en "
-    "criptomoneda. Paga desde la wallet antes de que venza.\n"
-    "3. <b>Verificación</b>: el sistema verifica tu pago directamente con "
-    "NOWPayments (webhook firmado + consulta oficial). No necesitas enviar "
-    "comprobantes.\n"
-    "4. <b>Entrega</b>: al confirmarse el pago, tu pedido se aprovisiona y "
-    "aparece en «Mis productos». Los productos por GB te permiten generar "
-    "líneas de proxy por país; las IP dedicadas se entregan con credenciales.\n"
-    "5. <b>Soporte</b>: usa «Soporte» para cualquier incidencia; queda "
-    "registrada con número de ticket.\n\n"
-    "Consejos: guarda tus líneas con seguridad. Nadie de la tienda te pedirá "
-    "tus credenciales por mensaje."
+    "<b>📖 Guía de uso</b>\n\n"
+    "<b>1 · Comprar</b>\n"
+    "Entra en «Comprar proxies», elige categoría y producto, y ajusta la cantidad "
+    "dentro de los límites del proveedor. Revisa el resumen con el precio final.\n\n"
+    "<b>2 · Pagar</b>\n"
+    "Acepta las condiciones y se generará una factura en criptomoneda. Paga desde "
+    "tu wallet antes de que venza.\n\n"
+    "<b>3 · Verificación</b>\n"
+    "El sistema verifica el pago directamente con NOWPayments (webhook firmado y "
+    "consulta oficial). No necesitas enviar comprobantes.\n\n"
+    "<b>4 · Entrega</b>\n"
+    "Confirmado el pago, el pedido se aprovisiona y aparece en «Mis productos». "
+    "Los productos por GB permiten generar líneas de proxy por país; las IP "
+    "dedicadas se entregan con sus credenciales.\n\n"
+    "<b>5 · Soporte</b>\n"
+    "Cualquier incidencia se tramita desde «Soporte» y queda registrada con "
+    "número de ticket.\n\n"
+    "Guarda tus líneas con seguridad: nadie de la tienda te pedirá jamás tus "
+    "credenciales por mensaje."
 )
 
-SUPPORT_INTRO = (
-    "Describe tu consulta en un mensaje. Se creará un ticket con número para su "
-    "seguimiento.\n\nEnvía <b>asunto</b> primero."
+# ------------------------------------------------------------------ soporte
+
+SUPPORT_MENU = (
+    "<b>🛟 Soporte</b>\n\n"
+    "Abre un ticket describiendo tu consulta: quedará registrado con número de "
+    "seguimiento y te responderemos en este mismo chat.\n\n"
+    "Si prefieres contacto directo, también puedes escribir al soporte."
+)
+
+SUPPORT_TICKET_CTA = "✉️ Abrir un ticket"
+
+SUPPORT_ASK_SUBJECT = (
+    "<b>✉️ Nuevo ticket · paso 1 de 2</b>\n\n"
+    "Escribe el <b>asunto</b> de tu consulta en un mensaje (una línea)."
+)
+
+SUPPORT_ASK_MESSAGE = (
+    "<b>✉️ Nuevo ticket · paso 2 de 2</b>\n\n"
+    "Ahora describe tu consulta con detalle. Se enviará con el asunto guardado."
+)
+
+SUPPORT_TICKET_CREATED = (
+    "✅ Ticket <b>#{ticket_id}</b> creado.\n\n"
+    "Guardar el número te permitirá hacer seguimiento. Te responderemos por aquí."
+)
+
+# ------------------------------------------------------------------ errores
+
+ERROR_GENERIC = (
+    "⚠️ Ocurrió un error inesperado al procesar la solicitud. El incidente quedó "
+    "registrado y el equipo fue notificado. Inténtalo de nuevo en unos minutos."
+)
+
+ERROR_RATE_LIMIT = "⏳ Demasiadas solicitudes seguidas. Espera unos segundos."
+
+ERROR_BUSY = "⏳ Espera a que termine la operación anterior."
+
+NOT_AVAILABLE = "Este producto ya no está disponible en este momento."
+
+SELECTION_EXPIRED = (
+    "La selección expiró (la sesión de compra se reinicia tras un rato o tras "
+    "otra compra). Vuelve a empezar desde «Comprar proxies»."
 )
 
 SUSPENDED_TEXT = (
-    "⛔ Tu cuenta está suspendida y no puede realizar compras.\n\nMotivo: {reason}\n\n"
-    "Si crees que es un error, contacta a soporte."
-)
-
-ERROR_GENERIC = "⚠️ Ocurrió un error procesando la solicitud. El equipo ya quedó notificado. Intenta más tarde."
-
-NOT_AVAILABLE = "Este producto no está disponible en este momento."
-
-LIVE_DISABLED_NOTE = (
-    "ℹ️ Modo pre-activación: los pagos se registran correctamente pero el "
-    "aprovisionamiento real está deshabilitado hasta que la tienda active la "
-    "operación comercial."
+    "<b>⛔ Cuenta suspendida</b>\n\n"
+    "Motivo: {reason}\n\n"
+    "No puedes realizar compras en este estado. Si crees que se trata de un "
+    "error, contacta con soporte."
 )

@@ -13,7 +13,6 @@ from datetime import datetime, timezone
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.config import Settings
-from app.services.abuse import AbuseReport
 from app.services.catalog import CatalogService
 from app.services.crypto import SecretBox
 from app.services.notifier import Notifier, NullNotifier
@@ -21,7 +20,6 @@ from app.services.orders import OrderService
 from app.services.payments import PaymentService
 from app.services.pricing import PricingService
 from app.services.settings_service import SettingsService
-from app.services.support import SupportTicket
 
 
 @dataclass

@@ -17,7 +17,6 @@ from sqlalchemy import func, select
 
 from app.logging_setup import get_logger
 from app.services.container import AppContainer
-from app.services import audit
 
 logger = get_logger(__name__)
 

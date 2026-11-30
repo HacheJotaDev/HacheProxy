@@ -2,6 +2,137 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.1.0] — 2026-11-30
+
+Rediseño profesional integral de la interfaz (identidad HacheProxy, navegación
+predecible, panel administrativo por categorías) y auditoría exhaustiva con un
+**cliente simulado de Telegram que recorre todos los menús pulsando cada
+botón**. La auditoría destapó fallos críticos de la 1.0.2 que las pruebas
+existentes no cubrían. Suite: **78 → 122 pruebas** (sin eliminar ninguna; 44 nuevas).
+
+### Críticos corregidos (funciones que NO respondían en producción)
+- **BUG-125 — `AdminFilter` incompatible con aiogram 3 (panel administrativo
+  muerto)**. aiogram invoca los filtros como `filter(event, **data)`, pasando
+  por NOMBRE los argumentos declarados. El filtro declaraba
+  `__call__(self, event, data)`: `data` nunca llegaba y el filtro lanzaba
+  `TypeError` en cuanto Telegram evaluaba cualquier botón del panel (spinner
+  eterno; los callbacks `adm:*` y `/admin` no respondían). Las pruebas 1.0.x
+  pasaban porque llamaban al filtro directamente con dos argumentos
+  posicionales. Corregido a `__call__(self, event, user=None, settings=None)`.
+- **BUG-126 — `ValueError` al empaquetar `callback_data` con `:` en el valor:
+  flujo de compra per-IP completamente roto**. El teclado de periodos
+  empaquetaba `arg="PAIS:DIAS"` y aiogram lo rechaza (`Separator symbol ':'
+  can not be used in value`): elegir un país fallaba siempre con excepción
+  silenciosa. Codificación interna cambiada a `PAIS.DIAS`.
+- **BUG-124 — la aceptación de condiciones NUNCA se guardaba**.
+  `users.accept_terms(...)` es una corrutina y se llamaba sin `await`
+  (coroutine never awaited): `users.terms_accepted_version` quedaba siempre
+  nulo aunque el cliente aceptara. Añadido `await` + regresión en pruebas.
+- **BUG-101 — `NameError` en «Recargo» de producto (panel)**: `admin_ops`
+  usaba `state` sin declararlo en la firma del handler. Corregido + regresión.
+- **BUG-102 — `NameError` en «Suspender» cliente (panel)**: mismo patrón.
+  Corregido + regresión (flujo completo suspender → notificar → reactivar).
+- **BUG-128 — bucles infinitos en el flujo per-IP**: elegir país volvía a
+  mostrar la pantalla de países y elegir periodo volvía a mostrar la de
+  periodos; nunca se llegaba al selector de cantidad. Flujo rehecho:
+  ficha → país → periodo → cantidad → cotización. Además, «Elegir cantidad»
+  de la ficha per-GB saltaba directo a la cotización sin mostrar el selector.
+
+### Corregido (auditoría integral, por hallazgo)
+- **BUG-127 — doble respuesta del callback en acciones administrativas**:
+  las acciones que re-renderizaban llamándose a sí mismas (toggle de
+  catálogo, toggle de comisiones, LIVE_ORDERS, reembolso, reactivación,
+  cierre de ticket) respondían el callback DOS veces; Telegram rechaza la
+  segunda (`QUERY_ID_INVALID`) y disparaba además el manejador de errores.
+  Refactor: `_render_*` separados de la respuesta única del handler.
+- **BUG-103** — `pick_period` sin guard de producto inexistente
+  (`AttributeError`) y aceptaba periodos no numéricos silenciosamente.
+- **BUG-104** — lista de facturas: `TypeError` si un pago no tiene
+  `invoice_id` (etiqueta de botón con `None[:12]`).
+- **BUG-105** — botón de cantidad con HTML en la etiqueta (`<b>5 GB</b>`
+  literal: Telegram no renderiza HTML en botones).
+- **BUG-106** — pantallas sin salida: guía, términos, cuenta, soporte,
+  auditoría y cancelación de pedido quedaban sin botón de retorno.
+- **BUG-107** — `/start` y `/help` no limpiaban el estado FSM: el siguiente
+  texto del usuario se lo tragaba el flujo anterior (soporte, cantidad,
+  moneda, generación de líneas, entrada de admin).
+- **BUG-108** — navegar con «Menú principal» o entre secciones del panel no
+  cortaba flujos a medios; un admin a mitad de una entrada de valor dejaba el
+  estado `waiting_value` colgado y su siguiente texto se aplicaba como ajuste.
+- **BUG-109** — doble clic en «Aceptar» podía crear dos pedidos con dos
+  facturas (aiogram procesa updates concurrentemente). NUEVO
+  `BusyGuardMiddleware`: un callback en vuelo por usuario; el segundo recibe
+  «⏳ Espera a que termine la operación anterior».
+- **BUG-110** — selección caducada («La selección expiró») sin salida; ahora
+  siempre lleva retorno al menú. Callbacks corruptos/fabricados validados.
+- **BUG-111** — entrada manual de cantidad sin capturar `PricingError` /
+  `BelowMinProfit`: excepción sin gestionar y spinner eterno.
+- **BUG-112** — `SUPPORT_USERNAME` existía en configuración pero jamás se
+  mostraba: la pantalla de soporte ofrece ahora contacto directo (`t.me/…`)
+  junto al flujo de ticket.
+- **BUG-113** — excepciones de handlers sin gestión global. NUEVO
+  `app/bot/error_handling.py`: registra con traceback (secretos redactados),
+  responde SIEMPRE al usuario (toast o mensaje) y notifica de verdad a los
+  administradores; devuelve `True` para que el polling continúe.
+- **BUG-114/122** — rate-limit silencioso en callbacks (spinner eterno):
+  ahora responde un toast; y el diccionario de usuarios se depura
+  periódicamente (crecía sin límite en la RAM de la VPS).
+- **BUG-115** — entrada de valores del panel enviaba DOS mensajes (resultado
+  + panel genérico) y podía dejar cambios a medias en sesión si el valor
+  era inválido; ahora responde UN mensaje con teclado de retorno y hace
+  `rollback` en los errores de valor.
+- **BUG-116** — historial de generaciones de líneas dentro de la entrega
+  crecía sin límite (blob JSON); acotado a las últimas 20.
+- **BUG-117** — cancelar un pedido pendiente no mostraba confirmación en
+  pantalla ni salida.
+- **BUG-118** — marca inconsistente («HJ Proxy Store» / HacheProxy):
+  unificada a HacheProxy en bienvenida, descripciones de factura, título de
+  la API, logs y metadatos del paquete (`pyproject` → `hacheproxy`).
+- **BUG-119** — dashboard con líneas kilométricas ilegibles; reorganizado
+  por bloques (Hoy / 7 días / 30 días / Pedidos / Proveedor / Pendiente).
+- **BUG-120** — botón «Ver» del historial ejecutaba una verificación contra
+  la API sin decirlo; renombrado a «Ver estado».
+- **BUG-121** — fábrica de teclado `noop()` sin uso (código muerto).
+- **BUG-123** — `<a href="">` posible en la factura (URL vacía rompe el
+  render HTML); guard en `fmt_invoice`.
+- **BUG-129** — importe mínimo de la cripto elegida dejaba la compra en
+  callejón: vuelve a mostrarse la selección de moneda con el aviso.
+
+### Añadido
+- **Sistema de diseño HacheProxy** (`app/bot/texts.py` + `keyboards.py`
+  rehechos): encabezados uniformes, separación por bloques, emojis
+  semánticos sin saturación, máximo 2 botones por fila en menús, retornos
+  consistentes («‹ Volver» / «‹‹ Menú principal»), cancelación explícita en
+  cada flujo, y marca solo en pantallas de nivel superior.
+- **Cliente simulado de Telegram** (`tests/integration/tg_client.py`): pulsa
+  botones reales contra el dispatcher completo (middlewares + FSM + BD).
+  Cobertura: recorrido de todos los menús de cliente y del panel admin,
+  compra per-GB completa, flujo per-IP, doble clic concurrente, usuarios no
+  autorizados, usuarios suspendidos, recuperación ante excepciones de
+  handler, limpieza de FSM, callbacks caducados/corruptos, monedas y mínimo
+  de pago, incidencias completas (reintentar/reembolsar/ticket/abuso).
+- **Invariantes de UI** (`tests/unit/test_ui_system.py`): `callback_data`
+  ≤ 64 bytes, sin HTML en etiquetas, sin `:` en valores empaquetados,
+  textos ≤ 4096 caracteres, salidas presentes.
+- **Regresión estática de migraciones** (`tests/unit/test_migrations_static.py`):
+  sin defaults enteros en columnas Boolean (familia BUG-001, PostgreSQL 16)
+  y cadena `down_revision` lineal, sin necesidad de PostgreSQL.
+- **Pruebas de arranque + health** (`tests/integration/test_boot_health.py`):
+  arranque real (esquema + defaults idempotentes + conciliador) → `/health`
+  `ok` con versión 1.1.0; y degradación honesta con componente caído.
+- `/cancel` como salida universal de cualquier flujo con pasos.
+- Estados de factura legibles en «Pagos y facturas» (mapa de estados).
+
+### Sin cambios de compatibilidad
+- **Sin migraciones nuevas** (el esquema 0001 de 1.0.x se mantiene: la
+  actualización vía `scripts/update.sh` ejecuta `alembic upgrade head` como
+  no-op seguro).
+- `.env`, `config.local`, secretos y volúmenes intactos; `LIVE_ORDERS_ENABLED`
+  y proveedores simulados por defecto sin tocar.
+- Requisitos de memoria: el único estado nuevo en RAM es un set de IDs de
+  usuarios en vuelo (despreciable) y el limitador ahora SE PURGA (menos RAM
+  que 1.0.2 tras días de operación).
+
 ## [1.0.2] — 2026-11-30
 
 Corrección urgente del arranque de Telegram (v1.0.1 instalada en la VPS InterServer:

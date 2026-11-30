@@ -1,5 +1,15 @@
 """Flujo comercial de compra: catálogo → cantidad → cotización → aceptación de
-condiciones → pedido → factura NOWPayments → verificación de pago."""
+condiciones → pedido → factura NOWPayments → verificación de pago.
+
+v1.1 (correcciones de auditoría):
+- pick_period ya no revienta si el producto desapareció (guard de None, BUG-103)
+  y valida el periodo elegido antes de guardarlo en FSM.
+- La entrada manual de cantidad captura PricingError/BelowMinProfit (antes la
+  excepción quedaba sin gestionar y el usuario veía el spinner eterno, BUG-111).
+- Las selecciones caducadas muestran salida al menú (antes pantalla sin
+  botones, BUG-110).
+- Todas las pantallas del flujo tienen cancelación explícita y retorno.
+"""
 
 from __future__ import annotations
 
@@ -9,30 +19,31 @@ from aiogram.types import CallbackQuery, Message
 
 from app.bot import texts
 from app.bot.keyboards import (
+    CatCB,
     ConfCB,
     MenuCB,
     OptCB,
     PayCB,
     ProdCB,
     QtyCB,
-    CatCB,
     PERIODS,
+    back_home,
+    categories_keyboard,
     confirm_keyboard,
     country_keyboard,
     currency_keyboard,
     invoice_keyboard,
     main_menu,
+    order_status_keyboard,
     period_keyboard,
     product_card_keyboard,
     products_keyboard,
     quantity_keyboard,
-    categories_keyboard,
 )
 from app.bot.states import PurchaseStates
-from app.bot.utils import esc, fmt_order, fmt_quote, fmt_product_card, safe_edit
-from app.db.models import Order, Product
+from app.bot.utils import esc, fmt_invoice, fmt_order, fmt_product_card, fmt_quote, safe_edit
+from app.db.models import Product
 from app.logging_setup import get_logger
-from app.money import fmt_usd
 from app.services.orders import LimitsExceeded, OrderError, QuantityError
 from app.services.pricing import BelowMinProfit, PricingError
 from app.services.payments import MinAmountError, PaymentError
@@ -55,38 +66,40 @@ def _suspended_guard(user) -> str | None:
 # ---------------------------------------------------------------- catálogo
 
 
-@router.callback_query(CatCB.filter(F.action == "list"))
-async def show_products(call: CallbackQuery, callback_data: CatCB, bundle):
-    products = await bundle.catalog.list_sellable(callback_data.category)
-    if not products:
-        await safe_edit(call.message, texts.NOT_AVAILABLE, reply_markup=None)
-        await call.answer()
-        return
-    await safe_edit(
-        call.message,
-        f"<b>Productos disponibles</b> — {esc(callback_data.category)}",
-        products_keyboard(products, callback_data.category),
-    )
-    await call.answer()
-
-
 @router.callback_query(MenuCB.filter(F.action == "buy"))
-async def show_categories(call: CallbackQuery, bundle, user):
+async def show_categories(call: CallbackQuery, bundle, user, state: FSMContext):
+    await state.clear()
     suspended = _suspended_guard(user)
     if suspended:
-        await safe_edit(call.message, suspended, reply_markup=None)
+        await safe_edit(call.message, suspended, reply_markup=back_home())
         await call.answer()
         return
     categories = await bundle.catalog.enabled_categories()
     if not categories:
         await safe_edit(
             call.message,
-            "El catálogo se está preparando. No hay productos habilitados todavía.",
-            reply_markup=None,
+            "<b>🛒 Comprar proxies</b>\n\nEl catálogo se está preparando: aún no hay "
+            "productos habilitados. Inténtalo de nuevo más tarde.",
+            reply_markup=back_home(),
         )
         await call.answer()
         return
-    await safe_edit(call.message, "<b>Elige una categoría</b>", categories_keyboard(categories))
+    await safe_edit(call.message, "<b>🛒 Comprar proxies</b>\n\nElige una categoría:", categories_keyboard(categories))
+    await call.answer()
+
+
+@router.callback_query(CatCB.filter(F.action == "list"))
+async def show_products(call: CallbackQuery, callback_data: CatCB, bundle):
+    products = await bundle.catalog.list_sellable(callback_data.category)
+    if not products:
+        await safe_edit(call.message, texts.NOT_AVAILABLE, reply_markup=back_home())
+        await call.answer()
+        return
+    await safe_edit(
+        call.message,
+        "<b>Productos disponibles</b>\n\nElige un producto:",
+        products_keyboard(products, callback_data.category),
+    )
     await call.answer()
 
 
@@ -94,12 +107,13 @@ async def show_categories(call: CallbackQuery, bundle, user):
 async def product_card(call: CallbackQuery, callback_data: ProdCB, bundle):
     product = await bundle.catalog.get(callback_data.product_id)
     if product is None or not product.enabled or not product.available:
-        await safe_edit(call.message, texts.NOT_AVAILABLE, reply_markup=None)
+        await safe_edit(call.message, texts.NOT_AVAILABLE, reply_markup=back_home())
         await call.answer()
         return
     has_options = product.shape == "per_ip"
+    mock = bundle.settings.hproxy_api_mode == "mock"
     await safe_edit(
-        call.message, fmt_product_card(product), product_card_keyboard(product, has_options)
+        call.message, fmt_product_card(product, mock=mock), product_card_keyboard(product, has_options)
     )
     await call.answer()
 
@@ -108,60 +122,112 @@ async def product_card(call: CallbackQuery, callback_data: ProdCB, bundle):
 
 
 @router.callback_query(OptCB.filter(F.action == "country"))
-async def pick_country(call: CallbackQuery, callback_data: OptCB, bundle):
+async def pick_country(call: CallbackQuery, callback_data: OptCB, bundle, state: FSMContext):
     product = await bundle.catalog.get(callback_data.product_id)
-    if product is None:
+    if product is None or not product.enabled or not product.available:
         await call.answer(texts.NOT_AVAILABLE, show_alert=True)
         return
-    countries = FALLBACK_COUNTRIES
-    try:
-        opts = await bundle.hproxy.product_options(product.provider_product_id)
-        raw = opts.get("countries") if isinstance(opts, dict) else None
-        if raw:
-            countries = [str(c) for c in raw][:15]
-    except Exception:
-        pass
-    await safe_edit(call.message, f"<b>País para {esc(product.name)}</b>", country_keyboard(product.id, countries))
+    if not callback_data.arg:
+        # Entrada desde la ficha del producto: pantalla de países.
+        await safe_edit(
+            call.message,
+            f"<b>🌍 País para {esc(product.name or product.provider_product_id)}</b>\n\nElige el país de las IPs:",
+            country_keyboard(product.id, FALLBACK_COUNTRIES),
+        )
+        await call.answer()
+        return
+    # País elegido. v1.1: en 1.0.x elegir país volvía a mostrar la misma
+    # pantalla de países (bucle infinito, sin forma de avanzar). Ahora avanza
+    # a la pantalla de periodo.
+    await state.update_data(
+        sel={
+            "product_id": product.id,
+            "qty": product.min_quantity,
+            "country": callback_data.arg,
+            "period_days": None,
+        }
+    )
+    await safe_edit(
+        call.message,
+        f"<b>🗓 Periodo de alquiler</b>\n\nPaís: <b>{esc(callback_data.arg)}</b>. Elige la duración:",
+        period_keyboard(product.id, callback_data.arg, await _provider_periods(bundle, product)),
+    )
     await call.answer()
 
 
-@router.callback_query(OptCB.filter(F.action == "period"))
-async def pick_period(call: CallbackQuery, callback_data: OptCB, bundle, state: FSMContext):
-    country, _, days = callback_data.arg.partition(":")
-    product = await bundle.catalog.get(callback_data.product_id)
+async def _provider_periods(bundle, product) -> list[int]:
+    """Periodos del proveedor o respaldo (un fallo del proveedor no rompe la pantalla)."""
     periods = list(PERIODS)
     try:
         opts = await bundle.hproxy.product_options(product.provider_product_id)
         raw = opts.get("periods") if isinstance(opts, dict) else None
         if raw:
             periods = [int(d) for d in raw][:8]
-    except Exception:
+    except Exception:  # noqa: BLE001 — respaldo
         pass
+    return periods
+
+
+@router.callback_query(OptCB.filter(F.action == "period"))
+async def pick_period(call: CallbackQuery, callback_data: OptCB, bundle, state: FSMContext):
+    # v1.1 (BUG-126): el país y los días se codifican "PAIS.DIAS" (aiogram
+    # prohíbe ':' dentro de los valores de callback_data).
+    country, _, days = callback_data.arg.partition(".")
+    product = await bundle.catalog.get(callback_data.product_id)
+    if product is None or not product.enabled or not product.available:
+        await call.answer(texts.NOT_AVAILABLE, show_alert=True)
+        return
+    if not days.isdigit():  # callback corrupto o fabricado: no guardar datos inválidos
+        await call.answer("Periodo no válido; elige de nuevo.", show_alert=True)
+        await safe_edit(
+            call.message,
+            f"<b>🌍 País para {esc(product.name or product.provider_product_id)}</b>",
+            country_keyboard(product.id, FALLBACK_COUNTRIES),
+        )
+        return
+    # Periodo elegido. v1.1: en 1.0.x elegir periodo volvía a mostrar la misma
+    # pantalla de periodos (bucle infinito). Ahora avanza al selector de cantidad.
     await state.update_data(
         sel={
             "product_id": product.id,
             "qty": product.min_quantity,
             "country": country,
-            "period_days": int(days) if days.isdigit() else None,
+            "period_days": int(days),
         }
     )
-    await safe_edit(call.message, "<b>Periodo de alquiler</b>", period_keyboard(product.id, country, periods))
+    await state.set_state(PurchaseStates.waiting_quantity)
+    await safe_edit(
+        call.message,
+        _quantity_text(product),
+        quantity_keyboard(product.id, product.min_quantity, product.min_quantity, product.max_quantity, product.unit),
+    )
     await call.answer()
 
 
 # ---------------------------------------------------------------- cantidad
 
 
-@router.callback_query(QtyCB.filter(F.action.in_({"inc", "dec", "min", "max", "next"})))
+def _quantity_text(product: Product) -> str:
+    return (
+        "<b>🔢 Cantidad</b>\n\n"
+        f"Producto: <b>{esc(product.name or product.provider_product_id)}</b>\n"
+        "Escribe un número o usa los botones."
+    )
+
+
+@router.callback_query(QtyCB.filter(F.action.in_({"edit", "inc", "dec", "min", "max", "next"})))
 async def quantity_action(call: CallbackQuery, callback_data: QtyCB, bundle, state: FSMContext):
     product = await bundle.catalog.get(callback_data.product_id)
-    if product is None:
+    if product is None or not product.enabled or not product.available:
         await call.answer(texts.NOT_AVAILABLE, show_alert=True)
         return
     data = await state.get_data()
     sel = data.get("sel") or {}
     if sel.get("product_id") != product.id:
-        sel = {"product_id": product.id, "qty": callback_data.value, "country": None, "period_days": None}
+        # Selección nueva (entrada «Elegir cantidad»): el país/periodo solo se
+        # conservan si pertenecen al mismo producto (flujo per_ip).
+        sel = {"product_id": product.id, "qty": callback_data.value or product.min_quantity,
+               "country": None, "period_days": None}
     qty = callback_data.value if callback_data.action != "next" else int(sel.get("qty") or callback_data.value)
     if callback_data.action == "max" and product.max_quantity:
         qty = product.max_quantity
@@ -169,18 +235,16 @@ async def quantity_action(call: CallbackQuery, callback_data: QtyCB, bundle, sta
         qty = product.min_quantity
     sel.update({"product_id": product.id, "qty": qty})
 
+    await state.set_state(PurchaseStates.waiting_quantity)
+    await state.update_data(sel=sel)
+
     if callback_data.action == "next":
-        await state.set_state(PurchaseStates.waiting_quantity)
-        await state.update_data(sel=sel)
         await _quote_and_confirm(call, bundle, state, product, sel)
         return
 
-    await state.set_state(PurchaseStates.waiting_quantity)
-    await state.update_data(sel=sel)
     await safe_edit(
         call.message,
-        f"Cantidad para <b>{esc(product.name or product.provider_product_id)}</b>.\n"
-        "Escribe un número o usa los botones.",
+        _quantity_text(product),
         quantity_keyboard(product.id, qty, product.min_quantity, product.max_quantity, product.unit),
     )
     await call.answer()
@@ -196,22 +260,36 @@ async def manual_quantity(message: Message, state: FSMContext, bundle):
         return
     raw = (message.text or "").strip()
     if not raw.isdigit():
-        await message.answer(f"Escribe un número de {esc(product.unit)} entre {product.min_quantity} y "
-                             f"{product.max_quantity or 'sin límite'}.")
+        await message.answer(
+            f"Escribe un número de {esc(product.unit)} entre {product.min_quantity} y "
+            f"{product.max_quantity or 'sin límite'}."
+        )
         return
     try:
-        product_check = product
         from app.services.orders import OrderService
 
-        OrderService.validate_quantity(product_check, int(raw))
+        OrderService.validate_quantity(product, int(raw))
     except QuantityError as exc:
         await message.answer(f"⛔ {esc(str(exc))}")
         return
     sel["qty"] = int(raw)
     await state.update_data(sel=sel)
-    quote, _ = await bundle.orders.quote_order(
-        product, int(raw), country=sel.get("country"), period_days=sel.get("period_days")
-    )
+    await _send_quote(message, bundle, product, sel)
+
+
+async def _send_quote(message: Message, bundle, product: Product, sel: dict) -> None:
+    """Cotiza y envía el resumen. Errores de precio gestionados (BUG-111)."""
+    try:
+        quote, _ = await bundle.orders.quote_order(
+            product, int(sel["qty"]), country=sel.get("country"), period_days=sel.get("period_days")
+        )
+    except BelowMinProfit as exc:
+        await bundle.notifier.admin_alert(f"⚠️ Cotización rechazada por rentabilidad: {exc}")
+        await message.answer("Este producto no tiene precio de venta configurado. Inténtalo más tarde.")
+        return
+    except (QuantityError, PricingError) as exc:
+        await message.answer(f"⛔ {esc(str(exc))}")
+        return
     version = await bundle.settings_svc.get_terms_version()
     await message.answer(
         fmt_quote(quote, product.name or product.provider_product_id, version),
@@ -226,11 +304,12 @@ async def _quote_and_confirm(call: CallbackQuery, bundle, state: FSMContext, pro
         )
     except BelowMinProfit as exc:
         await bundle.notifier.admin_alert(f"⚠️ Cotización rechazada por rentabilidad: {exc}")
-        await safe_edit(call.message, "Este producto no tiene precio de venta configurado. Intenta más tarde.")
+        await safe_edit(call.message, "Este producto no tiene precio de venta configurado. Inténtalo más tarde.",
+                        reply_markup=back_home())
         await call.answer()
         return
     except (QuantityError, PricingError) as exc:
-        await safe_edit(call.message, f"⛔ {esc(str(exc))}")
+        await safe_edit(call.message, f"⛔ {esc(str(exc))}", reply_markup=back_home())
         await call.answer()
         return
     version = await bundle.settings_svc.get_terms_version()
@@ -248,7 +327,7 @@ async def _quote_and_confirm(call: CallbackQuery, bundle, state: FSMContext, pro
 @router.callback_query(ConfCB.filter(F.action == "cancel"))
 async def cancel_purchase(call: CallbackQuery, state: FSMContext, user):
     await state.clear()
-    await safe_edit(call.message, "Compra cancelada.", main_menu(user.role == "admin"))
+    await safe_edit(call.message, "✕ Compra cancelada.", main_menu(user.role == "admin"))
     await call.answer()
 
 
@@ -256,26 +335,30 @@ async def cancel_purchase(call: CallbackQuery, state: FSMContext, user):
 async def accept_terms(call: CallbackQuery, callback_data: ConfCB, bundle, user, state: FSMContext):
     suspended = _suspended_guard(user)
     if suspended:
-        await safe_edit(call.message, suspended, reply_markup=None)
+        await safe_edit(call.message, suspended, reply_markup=back_home())
         await call.answer()
         return
     data = await state.get_data()
     sel = data.get("sel") or {}
     if sel.get("product_id") != callback_data.product_id:
-        await safe_edit(call.message, "La selección expiró. Vuelve a empezar desde «Comprar proxies».")
+        await safe_edit(call.message, texts.SELECTION_EXPIRED, reply_markup=back_home())
         await call.answer()
         return
     product = await bundle.catalog.get(int(sel["product_id"]))
-    if product is None or not product.enabled:
-        await safe_edit(call.message, texts.NOT_AVAILABLE)
+    if product is None or not product.enabled or not product.available:
+        await safe_edit(call.message, texts.NOT_AVAILABLE, reply_markup=back_home())
         await call.answer()
         return
 
     currencies = await bundle.settings_svc.get_enabled_currencies()
     if currencies:
-        await state.update_data(sel=sel)
         await state.set_state(PurchaseStates.waiting_currency)
-        await safe_edit(call.message, "<b>Elige la criptomoneda de pago</b>", currency_keyboard(product.id, currencies))
+        await safe_edit(
+            call.message,
+            "<b>💱 Criptomoneda de pago</b>\n\nElige con qué moneda pagarás. También "
+            "puedes dejar que se determine al abrir la factura.",
+            currency_keyboard(product.id, currencies),
+        )
         await call.answer()
         return
     await _create_order_and_invoice(call, bundle, state, user, product, sel, None)
@@ -286,10 +369,14 @@ async def currency_chosen(call: CallbackQuery, callback_data: OptCB, bundle, use
     data = await state.get_data()
     sel = data.get("sel") or {}
     if sel.get("product_id") != callback_data.product_id:
-        await safe_edit(call.message, "La selección expiró. Vuelve a empezar desde «Comprar proxies».")
+        await safe_edit(call.message, texts.SELECTION_EXPIRED, reply_markup=back_home())
         await call.answer()
         return
     product = await bundle.catalog.get(int(sel["product_id"]))
+    if product is None:
+        await safe_edit(call.message, texts.NOT_AVAILABLE, reply_markup=back_home())
+        await call.answer()
+        return
     pay_currency = None if callback_data.arg == "auto" else callback_data.arg
     await _create_order_and_invoice(call, bundle, state, user, product, sel, pay_currency)
 
@@ -305,48 +392,50 @@ async def _create_order_and_invoice(
             country=sel.get("country"), period_days=sel.get("period_days"),
             terms_version=await bundle.settings_svc.get_terms_version(),
         )
-        save_acceptance(bundle.session, user, order.terms_version)
+        # v1.1 (BUG-124): la aceptación de términos es una corrutina; en 1.0.x
+        # se llamaba sin await, con lo que NUNCA se guardaba en la base de datos.
+        await save_acceptance(bundle.session, user, order.terms_version)
         payment = await bundle.payments.create_invoice_for_order(order, pay_currency)
     except BelowMinProfit as exc:
         await bundle.notifier.admin_alert(f"⚠️ {exc}")
-        await safe_edit(call.message, "Operación detenida por control de rentabilidad. Intenta más tarde.")
+        await safe_edit(call.message, "Operación detenida por control de rentabilidad. Inténtalo más tarde.",
+                        reply_markup=back_home())
         await call.answer()
         return
     except LimitsExceeded as exc:
-        await safe_edit(call.message, f"⛔ {esc(str(exc))}")
+        await safe_edit(call.message, f"⛔ {esc(str(exc))}", reply_markup=back_home())
         await call.answer()
         return
     except QuantityError as exc:
-        await safe_edit(call.message, f"⛔ {esc(str(exc))}")
+        await safe_edit(call.message, f"⛔ {esc(str(exc))}", reply_markup=back_home())
         await call.answer()
         return
     except MinAmountError as exc:
-        await safe_edit(call.message, f"ℹ️ {esc(str(exc))}")
+        # v1.1: antes este aviso dejaba la compra sin salida posible; ahora
+        # vuelve a mostrarse la selección de moneda para elegir otra.
+        currencies = await bundle.settings_svc.get_enabled_currencies()
+        await safe_edit(
+            call.message,
+            f"ℹ️ {esc(str(exc))}\n\nPuedes elegir otra criptomoneda o dejar que "
+            "se determine al abrir la factura:",
+            currency_keyboard(int(sel["product_id"]), currencies) if currencies else back_home(),
+        )
         await call.answer()
         return
     except (PaymentError, OrderError) as exc:
         logger.warning("Creación de pedido/factura falló: %s", exc)
-        await safe_edit(call.message, texts.ERROR_GENERIC)
+        await safe_edit(call.message, texts.ERROR_GENERIC, reply_markup=back_home())
         await call.answer()
         return
     except Exception:
         logger.exception("Error inesperado al crear pedido")
-        await safe_edit(call.message, texts.ERROR_GENERIC)
+        await safe_edit(call.message, texts.ERROR_GENERIC, reply_markup=back_home())
         await call.answer()
         return
 
     await state.clear()
-    note = f"\n\n<i>{texts.LIVE_DISABLED_NOTE}</i>" if not await bundle.settings_svc.get_live_orders_enabled() else ""
-    text = (
-        f"{fmt_order(order)}\n"
-        f"\n💳 <b>Factura generada</b>\n"
-        f"Importe: <b>{fmt_usd(int(payment.price_amount_usd_cents))}</b>"
-        + (f" en <b>{esc(payment.pay_currency).upper()}</b>" if payment.pay_currency else "")
-        + f"\n\n<a href=\"{esc(payment.invoice_url)}\">➡️ Abrir página de pago</a>\n"
-        "El pago se verifica automáticamente con NOWPayments (webhook firmado y consulta oficial). "
-        "No enviamos ni necesitamos capturas de pantalla."
-        + note
-    )
+    note = f"\n\n{texts.LIVE_DISABLED_NOTE}" if not await bundle.settings_svc.get_live_orders_enabled() else ""
+    text = f"{fmt_order(order)}\n\n{fmt_invoice(payment)}{note}"
     await safe_edit(call.message, text, invoice_keyboard(order.id, payment.invoice_url))
     await call.answer()
 
@@ -358,7 +447,7 @@ async def _create_order_and_invoice(
 async def check_payment(call: CallbackQuery, callback_data: PayCB, bundle, user):
     order = await bundle.orders.get_for_user(user.id, callback_data.order_id)
     if order is None:
-        await call.answer("Pedido no encontrado.", show_alert=True)
+        await call.answer("El pedido no se encontró o ya no es tuyo.", show_alert=True)
         return
     await call.answer("Consultando NOWPayments…")
     outcome = await bundle.payments.check_order_payment(order)
@@ -370,27 +459,29 @@ async def check_payment(call: CallbackQuery, callback_data: PayCB, bundle, user)
         "cancelled": "ℹ️ El pago expiró o falló. Puedes crear un pedido nuevo.",
         "refunded": "↩️ Pago reembolsado.",
         "sin_factura": "ℹ️ Este pedido no tiene factura asociada.",
-        "error_verificacion": "⚠️ No se pudo verificar ahora; intenta más tarde.",
+        "error_verificacion": "⚠️ No se pudo verificar ahora; inténtalo más tarde.",
     }.get(outcome, f"Estado actual: {esc(order.status)}")
-    await safe_edit(call.message, f"{fmt_order(order)}\n\n{status_note}", order_status_kb(order.id))
-
-
-def order_status_kb(order_id: int):
-    from app.bot.keyboards import order_status_keyboard
-
-    return order_status_keyboard(order_id)
+    await safe_edit(
+        call.message,
+        f"{fmt_order(order)}\n\n{status_note}",
+        order_status_keyboard(order.id, can_cancel=(order.status == "awaiting_payment")),
+    )
 
 
 @router.callback_query(PayCB.filter(F.action == "cancel"))
 async def cancel_order(call: CallbackQuery, callback_data: PayCB, bundle, user):
     order = await bundle.orders.get_for_user(user.id, callback_data.order_id)
     if order is None:
-        await call.answer("Pedido no encontrado.", show_alert=True)
+        await call.answer("El pedido no se encontró o ya no es tuyo.", show_alert=True)
         return
     ok = await bundle.orders.cancel_pending(order, "Cancelado por el usuario.", actor="client")
     await call.answer("Pedido cancelado." if ok else "El pedido ya no puede cancelarse en este estado.",
                       show_alert=True)
-    await safe_edit(call.message, fmt_order(order), reply_markup=None)
+    await safe_edit(
+        call.message,
+        f"{fmt_order(order)}\n\n" + ("✕ Pedido cancelado." if ok else "No se canceló: el estado actual no lo permite."),
+        reply_markup=back_home(),
+    )
 
 
 @router.callback_query(F.data == "noop")

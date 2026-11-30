@@ -52,14 +52,20 @@ def build_bot(container: AppContainer):
     from aiogram.fsm.storage.memory import MemoryStorage
 
     from app.bot.handlers import build_routers
-    from app.bot.middlewares import DbSessionMiddleware, RateLimitMiddleware, UserContextMiddleware
+    from app.bot.middlewares import (
+        BusyGuardMiddleware,
+        DbSessionMiddleware,
+        RateLimitMiddleware,
+        UserContextMiddleware,
+    )
 
     bot = Bot(settings.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher(storage=MemoryStorage())
     dp.update.outer_middleware(DbSessionMiddleware(container))
     dp.update.middleware(UserContextMiddleware())
     dp.update.outer_middleware(RateLimitMiddleware(settings.rate_limit_per_minute))
-    dp.include_router(build_routers())
+    dp.update.outer_middleware(BusyGuardMiddleware())
+    dp.include_router(build_routers(container.notifier))
     return bot, dp
 
 
@@ -110,7 +116,7 @@ async def run_bot(container: AppContainer) -> None:
 async def main() -> None:
     settings = get_settings()
     setup_logging(settings.log_level)
-    logger.info("HJ Proxy Store v%s arrancando (env=%s)", __version__, settings.app_env)
+    logger.info("HacheProxy v%s arrancando (env=%s)", __version__, settings.app_env)
     for problem in settings.validate_runtime():
         logger.warning("Configuración: %s", problem)
 

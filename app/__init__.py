@@ -1,6 +1,6 @@
-"""HJ Proxy Store — bot profesional de Telegram para reventa legítima de proxies.
+"""HacheProxy — bot profesional de Telegram para reventa legítima de proxies.
 
-Proveedor: HProxy (https://hproxy.com). Pagos: NOWPayments. Versión 1.0.2.
+Proveedor: HProxy (https://hproxy.com). Pagos: NOWPayments.
 """
 
-__version__ = "1.0.2"
+__version__ = "1.1.0"

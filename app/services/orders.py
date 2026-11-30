@@ -468,6 +468,9 @@ class OrderService:
                 "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             }
         )
+        # v1.1 (BUG-116): el blob de entrega crecía sin límite con el uso;
+        # se conservan solo las últimas 20 generaciones.
+        result["generated"] = history[-20:]
         order.result = self.box.seal(result)
         await audit.log(
             self.session, "delivery.lines_generated",

@@ -1,7 +1,12 @@
-# Manual del administrador — HJ Proxy Store
+# Manual del administrador — HacheProxy
 
 Acceso: `/admin` en el bot. Solo los IDs de `ADMIN_IDS` (rol `admin`) ven el panel;
 cada acción queda registrada en `audit_logs`.
+
+Navegación (v1.1): el panel se organiza por categorías (Operación / Comercio /
+Clientes / Sistema), todas las pantallas tienen «‹ Panel» o «‹ Incidencias» para volver,
+los flujos de entrada de valores se cancelan con «✕ Cancelar» y ningún ticket se
+responde por accidente: ver un ticket no entra en modo respuesta (botón explícito).
 
 ## 📊 Dashboard
 

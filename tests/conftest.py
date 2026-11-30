@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
-import pytest
 import pytest_asyncio
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -16,7 +15,6 @@ from app.db.base import Base
 from app.db.models import Product, User
 from app.integrations.hproxy.mock import MockHProxyClient
 from app.integrations.nowpayments.mock import MockNowPaymentsClient
-from app.services.catalog import CatalogService
 from app.services.container import AppContainer
 from app.services.crypto import SecretBox
 from app.services.notifier import NullNotifier

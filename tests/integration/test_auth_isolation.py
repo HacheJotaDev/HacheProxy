@@ -3,12 +3,11 @@
 import pytest
 from sqlalchemy import select
 
-from app.db.models import AbuseReport, Order, User
+from app.db.models import Order, User
 from app.bot.middlewares import AdminFilter
 from app.services import abuse as abuse_service
 from app.services import support as support_service
 from app.services import users as users_service
-from app.services.orders import OrderError
 
 
 @pytest.mark.asyncio
@@ -19,9 +18,9 @@ async def test_admin_filter_blocks_non_admins(env):
     client = await make_user(env, 111)
     flt = AdminFilter()
 
-    ok = await flt(None, {"user": admin, "settings": env.settings})
-    bad = await flt(None, {"user": client, "settings": env.settings})
-    none_user = await flt(None, {"user": None, "settings": env.settings})
+    ok = await flt(None, user=admin, settings=env.settings)
+    bad = await flt(None, user=client, settings=env.settings)
+    none_user = await flt(None, user=None, settings=env.settings)
     assert ok is True
     assert bad is False
     assert none_user is False

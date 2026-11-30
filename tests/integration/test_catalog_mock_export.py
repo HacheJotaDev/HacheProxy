@@ -1,6 +1,8 @@
 """Catálogo dinámico, clientes mock y exportación CSV."""
 
 import pytest
+
+from tests.conftest import seed_catalog
 from sqlalchemy import select
 
 from app.db.models import Product
@@ -9,8 +11,7 @@ from app.services.reports import export_ledger_csv, export_orders_csv
 
 @pytest.mark.asyncio
 async def test_catalog_sync_creates_disabled_products(env):
-    from tests.conftest import seed_catalog
-
+    
     async with env.sm() as session:
         bundle = env.container.bundle(session)
         result = await bundle.catalog.sync_catalog(env.hp)
@@ -32,8 +33,7 @@ async def test_catalog_sync_creates_disabled_products(env):
 
 @pytest.mark.asyncio
 async def test_catalog_sync_is_idempotent_and_detects_removal(env):
-    from tests.conftest import seed_catalog
-
+    
     await seed_catalog(env)
     # El proveedor retira un producto
     env.hp.list_products_original = env.hp.list_products

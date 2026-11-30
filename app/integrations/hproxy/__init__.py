@@ -14,6 +14,7 @@ from app.integrations.hproxy.schemas import (
 )
 
 __all__ = [
+    "HProxyClient",
     "MockHProxyClient",
     "HProxyError",
     "InsufficientResellerBalance",

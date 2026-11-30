@@ -5,9 +5,8 @@ from sqlalchemy import select
 
 from app.db.models import LedgerEntry, Order, User
 from app.services import ledger as ledger_service
-from app.services.orders import LimitsExceeded, OrderError, QuantityError
+from app.services.orders import LimitsExceeded, QuantityError
 from app.services.payments import MinAmountError, PaymentError
-from app.services.pricing import BelowMinProfit
 
 
 @pytest.mark.asyncio
