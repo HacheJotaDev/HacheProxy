@@ -2,6 +2,77 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.1.1] — 2026-11-30
+
+Investigación y corrección del incidente real «**NOWPayments 403 en
+POST /invoice: Invalid api key**» + auditoría de preparación comercial.
+Suite: **122 → 132 pruebas** (sin eliminar ninguna).
+
+### Causa raíz del 403 (no era una clave inválida)
+- **ERROR-403 — desajuste clave↔entorno, no una clave rota.** NOWPayments
+  mantiene sandbox (`api-sandbox.nowpayments.io`) y producción
+  (`api.nowpayments.io`) como entornos SEPARADOS con credenciales propias
+  (la colección oficial de Postman de NOWPayments mantiene colecciones
+  separadas «NOWPayments API» y «NOWPayments API Sandbox», y la clave se
+  genera en el panel asociada a un entorno). La clave usada se creó en el
+  panel comercial (producción), pero el bot apuntaba al entorno sandbox
+  (`NOWPAYMENTS_SANDBOX=true`, valor por defecto del instalador para
+  pruebas): la clave no existe en el sandbox y la pasarela responde
+  `403 Invalid api key` aunque sea válida en producción.
+  - **Corrección operativa (tu `.env`)**: `NOWPAYMENTS_SANDBOX=false`. No se
+    ha modificado el `.env` de la VPS; `.env.example` documenta ahora la
+    regla entorno↔clave donde se configura.
+
+### Corregido
+- **Un 403 ya no deja pedidos colgados ni mensajes crípticos.** Antes, si la
+  factura no se podía crear, el pedido quedaba en `awaiting_payment` sin
+  factura (ocupaba el límite de pedidos abiertos y no tenía salida) y el
+  cliente veía «Ocurrió un error inesperado». Ahora: el pedido se cancela
+  (transición atómica + `order.aborted_invoice_failure` en auditoría), el
+  cliente recibe «La pasarela de pagos no está disponible… tu pedido quedó
+  cancelado y no se ha cobrado nada», puede reintentar de inmediato, y el
+  admin recibe un diagnóstico técnico sanitizado (HTTP, entorno
+  configurado, pista de corrección, número de pedido) **sin ninguna
+  credencial** (`PaymentAuthError` nueva para 401/403; el resto de rechazos
+  de la pasarela siguen la misma regla).
+- **Aislamiento entre proyectos que comparten el IPN Secret**: un IPN con
+  firma válida pero factura ajena (de otro proyecto) se registra como
+  `unknown_payment` y se ignora sin tocar pedidos, contabilidad ni
+  notificaciones. `NOWPAYMENTS_IPN_SECRET` no se modifica ni se regenera.
+
+### Añadido
+- **«Probar credenciales» (solo lectura) en /admin → Mantenimiento**:
+  valida pasarela NOWPayments y proveedor HProxy contra endpoints GET
+  autenticados (no crea facturas, pagos ni pedidos), muestra el entorno
+  configurado con su URL base y, ante un 401/403, la pista del desajuste.
+  Los valores de las claves nunca se muestran (solo «configurada»).
+- **Puerta comercial**: en producción, `LIVE_ORDERS_ENABLED=true` exige
+  proveedor HProxy en modo live con clave y pasarela real: **los precios
+  simulados nunca se usan en ventas reales** (`CommercialGateError`); en
+  desarrollo el mismo caso se registra como aviso. Activar el gate con
+  simulaciones avisa desde el propio panel.
+- **Diagnóstico de entorno visible siempre**: el arranque registra
+  «NOWPayments: cliente REAL · entorno=sandbox|producción (URL…)» y
+  `validate_runtime()` avisa de la regla clave↔entorno siempre que hay
+  clave configurada. `Settings.nowpayments_environment` (etiqueta legible).
+- **`docs/lanzamiento-comercial.md`**: requisitos pendientes para la
+  apertura (entorno, claves, HTTPS+token de IPN, prueba en sandbox antes
+  del gate), aislamiento con el proyecto hermano y auditoría de controles
+  (autorización, abuso, suspensión, idempotencia, precios, mínimos,
+  estados de pago) con su prueba correspondiente.
+- **Regresiones (10 pruebas nuevas)**: 403 end-to-end (pedido cancelado,
+  mensaje claro, reintento inmediato sin bloqueos, alerta admin sanitizada
+  sin la clave), selección de entorno por flag, aviso de
+  `validate_runtime`, verificación read-only sin efectos colaterales (ni
+  en caso OK ni en 403), botón admin de credenciales en sus dos variantes,
+  mapeo 401/403 del cliente HTTP a `NpError.status_code` sin exponer la
+  clave, IPN ajeno ignorado, y puerta comercial en producción.
+
+### Compatibilidad
+- Sin migraciones (esquema intacto): `scripts/update.sh` funciona igual.
+- `.env`, `NOWPAYMENTS_IPN_SECRET`, PostgreSQL, claves de cifrado y
+  volúmenes: sin cambios. `LIVE_ORDERS_ENABLED` sigue `false` por defecto.
+
 ## [1.1.0] — 2026-11-30
 
 Rediseño profesional integral de la interfaz (identidad HacheProxy, navegación

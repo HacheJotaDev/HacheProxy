@@ -96,6 +96,16 @@ class Settings(BaseSettings):
         return "https://api.nowpayments.io/v1"
 
     @property
+    def nowpayments_environment(self) -> str:
+        """Etiqueta legible del entorno de NOWPayments (para diagnóstico).
+
+        v1.1.1 (ERROR-403): sandbox y producción son entornos SEPARADOS con
+        credenciales propias. El mismatch clave↔entorno es la causa nº1 de
+        «403 Invalid api key» al crear facturas.
+        """
+        return "sandbox" if self.nowpayments_sandbox else "producción"
+
+    @property
     def ipn_callback_url(self) -> str | None:
         """URL de IPN de NOWPayments: base pública + ruta + token de ruta.
 
@@ -121,6 +131,16 @@ class Settings(BaseSettings):
     def validate_runtime(self) -> list[str]:
         """Advertencias/errores de configuración que no impiden arrancar en dev."""
         problems: list[str] = []
+        # v1.1.1 (ERROR-403): un 403 «Invalid api key» casi siempre es un
+        # desajuste clave↔entorno, no una clave rota. Se avisa SIEMPRE que hay
+        # clave configurada, porque es una trampa silenciosa en cualquier
+        # entorno (la clave funciona, pero solo en su propio entorno).
+        if self.nowpayments_api_key:
+            problems.append(
+                f"NOWPayments apunta al entorno «{self.nowpayments_environment}» "
+                f"({self.nowpayments_base_url}): la clave API debe haberse generado en ese "
+                "mismo entorno, o la pasarela responderá 403 «Invalid api key»."
+            )
         if self.is_production:
             if not self.bot_token:
                 problems.append("BOT_TOKEN vacío en producción")

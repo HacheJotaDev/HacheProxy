@@ -1,10 +1,10 @@
-# HacheProxy — v1.1.0
+# HacheProxy — v1.1.1
 
 Bot profesional de **Telegram** para la comercialización legítima de proxies mediante un
 modelo de **reventa bajo demanda** (estilo dropshipping), con proveedor **HProxy** y
 pagos en criptomonedas vía **NOWPayments**.
 
-- Versión: 1.1.0 (ver `VERSION`)
+- Versión: 1.1.1 (ver `VERSION`)
 - Plataforma: Telegram (aiogram 3.x) · API interna: FastAPI
 - Base de datos: PostgreSQL (SQLAlchemy async + Alembic)
 - Sistema objetivo: Ubuntu 24.04 LTS · funcionamiento 24/7 con Docker Compose
@@ -55,7 +55,7 @@ Modelo de dinero (verificado en la documentación de HProxy):
 
 Cada pantalla tiene salida («‹ Volver» / «‹‹ Menú principal»), todo flujo con pasos se puede cancelar, `/cancel` corta cualquier operación y las funciones simuladas se identifican como tales.
 
-**Administrador** (`/admin`, solo `ADMIN_IDS`): 📊 Dashboard (ingresos hoy/7d/30d, bruto/neto, costos, comisiones) · 🚨 Incidencias (pedidos en revisión, tickets con Responder/Cerrar, reportes de abuso) · 🧮 Precios y recargos · 🗂 Catálogo (habilitar/recargo por producto) · 👥 Clientes (suspender con motivo / reactivar) · 🔧 Mantenimiento (LIVE_ORDERS, balance, sincronización) · 📤 Exportar CSV · 📝 Auditoría
+**Administrador** (`/admin`, solo `ADMIN_IDS`): 📊 Dashboard (ingresos hoy/7d/30d, bruto/neto, costos, comisiones) · 🚨 Incidencias (pedidos en revisión, tickets con Responder/Cerrar, reportes de abuso) · 🧮 Precios y recargos · 🗂 Catálogo (habilitar/recargo por producto) · 👥 Clientes (suspender con motivo / reactivar) · 🔧 Mantenimiento (LIVE_ORDERS, balance, sincronización, prueba de credenciales de solo lectura) · 📤 Exportar CSV · 📝 Auditoría
 
 ---
 
@@ -66,7 +66,7 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 cp .env.example .env          # sin claves → modo mock completo (sin dinero real)
 python -m app.main            # API en :8000 + conciliador (bot deshabilitado sin BOT_TOKEN)
-pytest                        # 123 pruebas (1 omitida: PostgreSQL real)
+pytest                        # 132 pruebas (1 omitida: PostgreSQL real)
 ```
 
 Sin claves API todo funciona en **modo mock** (catálogo y facturas simuladas, claramente

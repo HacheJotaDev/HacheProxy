@@ -244,9 +244,16 @@ async def test_admin_mantenimiento_y_entradas_de_datos(env, monkeypatch):
     live_before = "ON" in admin.text()
     await admin.press("Aprovisionamiento")
     assert admin.answers_with("Aprovisionamiento real: " + ("OFF" if live_before else "ON"))
-    # La pantalla se re-renderiza: se alterna de vuelta al estado original
+    # v1.1.1: reactivar el gate con proveedor/pasarela simulados avisa de que
+    # la puerta comercial bloqueará las ventas en producción.
     await admin.press("Aprovisionamiento")
-    assert admin.answers_with("Aprovisionamiento real: " + ("ON" if live_before else "OFF"))
+    if live_before:
+        assert admin.answers_with("Gate ON")
+    else:
+        assert admin.answers_with("Aprovisionamiento real: ON")
+    # Se restaura el estado original
+    await admin.press("Aprovisionamiento")
+    assert admin.answers_with("Aprovisionamiento real: " + ("OFF" if live_before else "ON"))
 
     # Entrada de balance manual con cancelación disponible
     await admin.press("Balance manual")

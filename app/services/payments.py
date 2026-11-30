@@ -42,6 +42,25 @@ class PaymentError(Exception):
     pass
 
 
+class PaymentAuthError(PaymentError):
+    """La pasarela rechazó la autenticación (HTTP 401/403).
+
+    Causa habitual (v1.1.1): la clave API se generó en un entorno de
+    NOWPayments distinto del que apunta el cliente. Sandbox
+    (api-sandbox.nowpayments.io) y producción (api.nowpayments.io) son
+    entornos SEPARADOS con credenciales propias: una clave del panel
+    comercial NO existe en el sandbox y responde 403 «Invalid api key»,
+    aunque la clave sea perfectamente válida en producción (y viceversa).
+    El diagnóstico se acompaña del entorno configurado
+    (NOWPAYMENTS_SANDBOX) para poder corregirlo sin exponer la clave.
+    """
+
+    def __init__(self, message: str, status_code: int | None = None, environment: str = ""):
+        self.status_code = status_code
+        self.environment = environment
+        super().__init__(message)
+
+
 class MinAmountError(PaymentError):
     pass
 
@@ -64,6 +83,52 @@ class PaymentService:
         self.orders = order_service
 
     # ---------------------------------------------------------------- facturas
+
+    def _environment_label(self) -> str:
+        return "sandbox" if self.settings.nowpayments_sandbox else "producción"
+
+    async def verify_gateway_auth(self) -> dict:
+        """Validación de credenciales de solo lectura (v1.1.1).
+
+        NO crea facturas, pagos ni pedidos: consulta un endpoint GET
+        autenticado (lista de monedas del comercio) y clasifica el
+        resultado. La respuesta nunca incluye la clave API: solo el
+        entorno configurado, el estado y una pista de corrección.
+
+        Devuelve {"ok": bool, "status": "ok|auth_error|error",
+                  "http_status": int|None, "environment": str,
+                  "base_url": str, "hint": str}.
+        """
+        environment = self._environment_label()
+        base_url = self.settings.nowpayments_base_url
+        result: dict = {
+            "ok": False,
+            "status": "error",
+            "http_status": None,
+            "environment": environment,
+            "base_url": base_url,
+            "hint": "",
+        }
+        try:
+            await self.np.get_merchant_currencies()
+        except NpError as exc:
+            result["http_status"] = exc.status_code
+            if exc.status_code in (401, 403):
+                result["status"] = "auth_error"
+                result["hint"] = (
+                    f"HTTP {exc.status_code}: la clave API no pertenece al entorno "
+                    f"«{environment}». NOWPayments emite claves por entorno: genera la "
+                    "clave en el mismo panel que el entorno configurado "
+                    "(NOWPAYMENTS_SANDBOX) o cambia el entorno."
+                )
+            else:
+                result["status"] = "error"
+                result["hint"] = f"La pasarela no respondió correctamente: {exc}"
+            return result
+        result["ok"] = True
+        result["status"] = "ok"
+        result["hint"] = f"Autenticación correcta contra el entorno «{environment}»."
+        return result
 
     async def create_invoice_for_order(self, order: Order, pay_currency: str | None = None) -> Payment:
         """Genera la factura NOWPayments para un pedido awaiting_payment."""
@@ -96,6 +161,18 @@ class PaymentService:
                 fixed_rate=True,
             )
         except NpError as exc:
+            if exc.status_code in (401, 403):
+                # Rechazo de autenticación: casi siempre un desajuste de
+                # entorno (clave de producción contra sandbox o viceversa).
+                # Se relanza como PaymentAuthError para que la capa de bot
+                # pueda diagnosticarlo SIN exponer la clave.
+                raise PaymentAuthError(
+                    f"NOWPayments rechazó la autenticación (HTTP {exc.status_code}) "
+                    f"al crear la factura. Entorno configurado: {self._environment_label()}. "
+                    "Comprueba que la clave API pertenezca a este entorno.",
+                    status_code=exc.status_code,
+                    environment=self._environment_label(),
+                ) from exc
             raise PaymentError(f"NOWPayments rechazó la factura: {exc}") from exc
 
         payment = Payment(

@@ -51,6 +51,17 @@ class LimitsExceeded(OrderError):
     pass
 
 
+class CommercialGateError(OrderError):
+    """La operación comercial no reúne las condiciones de seguridad.
+
+    v1.1.1 (auditoría comercial): los precios del catálogo simulado NO pueden
+    usarse en ventas reales. Si el gate comercial (LIVE_ORDERS_ENABLED) está
+    activo con el proveedor o la pasarela en modo simulado, el pedido se
+    bloquea: cobrar dinero real por productos demo o aprovisionamiento
+    simulado no es aceptable.
+    """
+
+
 class OrderService:
     def __init__(
         self,
@@ -107,6 +118,41 @@ class OrderService:
             raise QuantityError(
                 f"La cantidad debe ser múltiplo de {product.step_quantity} {product.unit}."
             )
+
+    async def _assert_commercial_gate(self) -> None:
+        """Puerta comercial: sin operaciones reales apoyadas en simulaciones.
+
+        Se aplica en producción (APP_ENV=production). En desarrollo/pruebas el
+        entorno usa mocks por diseño (la suite simula el ciclo completo sin
+        dinero), pero la puerta sigue avisando en el log para que nadie active
+        el gate real apoyado en simulaciones sin darse cuenta.
+
+        - LIVE_ORDERS_ENABLED=true exige proveedor HProxy en modo live con
+          clave real: los precios simulados nunca se usan en ventas reales.
+        - LIVE_ORDERS_ENABLED=true exige pasarela real (NOWPAYMENTS_API_KEY):
+          no se factura de verdad contra facturas simuladas.
+        """
+        live = await self.svc.get_live_orders_enabled()
+        if not live:
+            return
+        provider_ok = self.settings.hproxy_api_mode == "live" and self.settings.hproxy_api_key
+        gateway_ok = bool(self.settings.nowpayments_api_key)
+        if provider_ok and gateway_ok:
+            return
+        problems = []
+        if not provider_ok:
+            problems.append("proveedor HProxy en modo simulado")
+        if not gateway_ok:
+            problems.append("pasarela NOWPayments sin clave real")
+        message = (
+            "Operaciones reales (LIVE_ORDERS_ENABLED) activas con: "
+            + ", ".join(problems)
+            + ". Los precios y facturas simulados no pueden usarse en ventas reales."
+        )
+        if not self.settings.is_production:
+            logger.warning("Puerta comercial (dev): %s", message)
+            return
+        raise CommercialGateError(message)
 
     async def check_limits(self, user_id: int, amount_cents: int) -> None:
         open_orders = (
@@ -182,6 +228,7 @@ class OrderService:
         terms_version: str,
     ) -> tuple[Order, object]:
         """Registra el pedido tras la aceptación de condiciones. NO crea el pago aquí."""
+        await self._assert_commercial_gate()
         quote, _live = await self.quote_order(product, quantity, country=country, period_days=period_days)
         await self.check_limits(user.id, quote.total_cents)
 

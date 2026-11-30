@@ -46,7 +46,7 @@ from app.db.models import Product
 from app.logging_setup import get_logger
 from app.services.orders import LimitsExceeded, OrderError, QuantityError
 from app.services.pricing import BelowMinProfit, PricingError
-from app.services.payments import MinAmountError, PaymentError
+from app.services.payments import MinAmountError, PaymentAuthError, PaymentError
 
 logger = get_logger(__name__)
 
@@ -384,9 +384,10 @@ async def currency_chosen(call: CallbackQuery, callback_data: OptCB, bundle, use
 async def _create_order_and_invoice(
     call: CallbackQuery, bundle, state: FSMContext, user, product: Product, sel: dict, pay_currency: str | None
 ) -> None:
-    try:
-        from app.services.users import accept_terms as save_acceptance
+    from app.services.users import accept_terms as save_acceptance
 
+    order = None
+    try:
         order, quote = await bundle.orders.create_order(
             user, product, int(sel["qty"]),
             country=sel.get("country"), period_days=sel.get("period_days"),
@@ -422,13 +423,49 @@ async def _create_order_and_invoice(
         )
         await call.answer()
         return
-    except (PaymentError, OrderError) as exc:
-        logger.warning("Creación de pedido/factura falló: %s", exc)
-        await safe_edit(call.message, texts.ERROR_GENERIC, reply_markup=back_home())
+    except OrderError as exc:
+        # v1.1.1: la puerta comercial (precios simulados con operaciones
+        # reales) y otros rechazos del dominio llevan mensaje explícito.
+        logger.warning("Pedido rechazado por el dominio: %s", exc)
+        await safe_edit(call.message, f"⛔ {esc(str(exc))}", reply_markup=back_home())
+        await call.answer()
+        return
+    except PaymentAuthError as exc:
+        # v1.1.1 (ERROR-403): la pasarela rechazó la autenticación (p. ej. una
+        # clave del panel comercial enviada al entorno sandbox). El pedido NO
+        # se queda colgado: se cancela, el cliente recibe un mensaje claro y
+        # el admin un diagnóstico técnico SIN credenciales.
+        await _abort_order_after_invoice_failure(
+            bundle, order, user,
+            admin_detail=(
+                f"HTTP {exc.status_code} al crear la factura · entorno configurado: "
+                f"{exc.environment}. La clave API puede pertenecer a otro entorno de "
+                "NOWPayments (revisa NOWPAYMENTS_SANDBOX y verifica con "
+                "Mantenimiento → Probar credenciales)."
+            ),
+        )
+        await state.clear()
+        await safe_edit(call.message, texts.PAYMENT_GATEWAY_UNAVAILABLE, reply_markup=back_home())
+        await call.answer()
+        return
+    except PaymentError as exc:
+        # v1.1.1: cualquier otro rechazo de la pasarela sigue la misma regla:
+        # ningún pedido queda en awaiting_payment sin factura.
+        logger.warning("Factura rechazada por la pasarela: %s", exc)
+        await _abort_order_after_invoice_failure(
+            bundle, order, user,
+            admin_detail=f"La pasarela rechazó la factura: {esc(str(exc))}",
+        )
+        await state.clear()
+        await safe_edit(call.message, texts.PAYMENT_GATEWAY_UNAVAILABLE, reply_markup=back_home())
         await call.answer()
         return
     except Exception:
         logger.exception("Error inesperado al crear pedido")
+        await _abort_order_after_invoice_failure(
+            bundle, order, user, admin_detail="Error inesperado durante la facturación (ver logs)."
+        )
+        await state.clear()
         await safe_edit(call.message, texts.ERROR_GENERIC, reply_markup=back_home())
         await call.answer()
         return
@@ -438,6 +475,35 @@ async def _create_order_and_invoice(
     text = f"{fmt_order(order)}\n\n{fmt_invoice(payment)}{note}"
     await safe_edit(call.message, text, invoice_keyboard(order.id, payment.invoice_url))
     await call.answer()
+
+
+async def _abort_order_after_invoice_failure(bundle, order, user, admin_detail: str) -> None:
+    """v1.1.1 (ERROR-403): una factura que no se pudo crear NO deja el pedido
+    colgado. Se cancela (transición atómica awaiting_payment → cancelled),
+    se registra en auditoría y el admin recibe un diagnóstico sanitizado.
+
+    Nunca se incluyen claves ni credenciales en el detalle: solo el número
+    de pedido, el estado y la pista de corrección.
+    """
+    if order is None:
+        return
+    from app.services import audit
+
+    cancelled = await bundle.orders.cancel_pending(
+        order, "Factura rechazada por la pasarela de pagos.", actor="system"
+    )
+    await audit.log(
+        bundle.session, "order.aborted_invoice_failure",
+        actor_type="system", entity_type="order", entity_id=order.id,
+        data={"cancelled": bool(cancelled)},
+    )
+    detail = esc(admin_detail[:500])
+    await bundle.notifier.admin_alert(
+        f"⚠️ Factura rechazada por NOWPayments en el pedido <b>{esc(order.number)}</b> "
+        f"de @{esc(user.username or user.telegram_id)}.\n"
+        f"{detail}\n"
+        "El pedido quedó cancelado y el cliente fue informado; nada se ha cobrado."
+    )
 
 
 # ---------------------------------------------------------------- estado de pago

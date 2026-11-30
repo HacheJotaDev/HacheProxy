@@ -122,6 +122,15 @@ ERROR_GENERIC = (
     "registrado y el equipo fue notificado. Inténtalo de nuevo en unos minutos."
 )
 
+# v1.1.1: la pasarela rechazó la factura (p. ej. HTTP 403 por credenciales o
+# entorno). Al cliente se le explica QUÉ pasó y en qué estado queda su pedido,
+# sin detalles técnicos ni credenciales; el diagnóstico completo va al admin.
+PAYMENT_GATEWAY_UNAVAILABLE = (
+    "⚠️ La pasarela de pagos no está disponible en este momento.\n\n"
+    "Tu pedido quedó <b>cancelado</b> y no se ha cobrado nada. Ya puedes "
+    "repetir la compra: se generará una cotización nueva."
+)
+
 ERROR_RATE_LIMIT = "⏳ Demasiadas solicitudes seguidas. Espera unos segundos."
 
 ERROR_BUSY = "⏳ Espera a que termine la operación anterior."

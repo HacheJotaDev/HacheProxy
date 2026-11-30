@@ -140,7 +140,12 @@ async def main() -> None:
 
     if settings.nowpayments_api_key:
         np = NowPaymentsClient(settings.nowpayments_api_key, settings.nowpayments_base_url)
-        logger.info("NOWPayments: cliente REAL (sandbox=%s)", settings.nowpayments_sandbox)
+        # v1.1.1 (ERROR-403): el entorno queda visible en el log; un mismatch
+        # clave↔entorno es la causa nº1 de «403 Invalid api key».
+        logger.info(
+            "NOWPayments: cliente REAL · entorno=%s (%s)",
+            settings.nowpayments_environment, settings.nowpayments_base_url,
+        )
     else:
         np = MockNowPaymentsClient()
         logger.warning("NOWPayments: MODO MOCK (facturas simuladas)")

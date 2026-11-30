@@ -53,6 +53,13 @@ responde por accidente: ver un ticket no entra en modo respuesta (botón explíc
 
 ## 🔧 Mantenimiento
 
+- **Probar credenciales (solo lectura)** (v1.1.1): valida la pasarela NOWPayments y el
+  proveedor HProxy contra endpoints GET autenticados, **sin crear facturas, pagos ni
+  pedidos**. Muestra el entorno configurado de NOWPayments (`sandbox` →
+  `api-sandbox.nowpayments.io`, `producción` → `api.nowpayments.io`) y, ante un 401/403,
+  la pista del desajuste clave↔entorno. Los valores de las claves nunca se muestran.
+  Es la primera comprobación ante un «403 Invalid api key».
+
 - **Aprovisionamiento real ON/OFF** (`live_orders_enabled`): gate maestro comercial.
 - **Sincronizar catálogo** manualmente.
 - **Balance manual del proveedor** (si no hay API disponible) y **umbral de alerta**.

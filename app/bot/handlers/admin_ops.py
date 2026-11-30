@@ -343,6 +343,22 @@ async def maintenance_section(call: CallbackQuery, callback_data: AdminCB, bundl
         await bundle.settings_svc.set("live_orders_enabled", new_value, updated_by=call.from_user.id)
         await audit.log(bundle.session, "setting.live_orders", actor_type="admin",
                         actor_id=call.from_user.id, entity_type="setting", data={"value": new_value})
+        if new_value:
+            # v1.1.1: avisar si el gate real se activa apoyado en simulaciones
+            # (la puerta comercial bloqueará las ventas en producción).
+            missing = []
+            if bundle.settings.hproxy_api_mode != "live" or not bundle.settings.hproxy_api_key:
+                missing.append("proveedor HProxy en modo simulado")
+            if not bundle.settings.nowpayments_api_key:
+                missing.append("sin NOWPAYMENTS_API_KEY")
+            if missing:
+                await call.answer(
+                    "⚠️ Gate ON, pero: " + ", ".join(missing)
+                    + ". En producción la puerta comercial bloqueará las ventas.",
+                    show_alert=True,
+                )
+                await _render_maintenance(call, bundle)
+                return
         await call.answer(f"Aprovisionamiento real: {'ON' if new_value else 'OFF'}", show_alert=True)
         await _render_maintenance(call, bundle)
         return
@@ -361,6 +377,58 @@ async def maintenance_section(call: CallbackQuery, callback_data: AdminCB, bundl
         await state.update_data(intent="min_balance")
         await state.set_state(AdminStates.waiting_value)
         await safe_edit(call.message, "Envía el umbral de alerta de saldo en USD:", reply_markup=_cancel_kb())
+        await call.answer()
+        return
+    if action == "test_auth":
+        # v1.1.1 (ERROR-403): validación de credenciales de SOLO LECTURA.
+        # Consulta endpoints GET autenticados; no crea facturas, pagos ni
+        # pedidos, y nunca muestra los valores de las claves.
+        result = await bundle.payments.verify_gateway_auth()
+        if result["ok"]:
+            gateway_lines = ["· Resultado: <b>✅ autenticación correcta</b>"]
+        elif result["status"] == "auth_error":
+            gateway_lines = [f"· Resultado: <b>⛔ rechazada (HTTP {result['http_status']})</b>"]
+        else:
+            gateway_lines = ["· Resultado: <b>⚠️ sin respuesta válida</b>"]
+        gateway_lines += [
+            f"· Entorno configurado: <b>{esc(result['environment'])}</b> ({esc(result['base_url'])})",
+            "· Clave API: configurada (el valor nunca se muestra)",
+        ]
+        if bundle.settings.hproxy_api_mode == "live" and bundle.settings.hproxy_api_key:
+            try:
+                balance = await bundle.hproxy.reseller_balance()
+                provider_lines = [
+                    "· Resultado: <b>✅ autenticación correcta</b>",
+                    f"· Saldo consultado: {fmt_usd(balance.balance_cents)}",
+                    "· Modo: live",
+                ]
+            except Exception as exc:  # noqa: BLE001 — diagnóstico, no flujo
+                provider_lines = [
+                    f"· Resultado: <b>⛔ sin respuesta válida</b> ({esc(str(exc)[:120])})",
+                    "· Modo: live",
+                ]
+        else:
+            provider_lines = [
+                "· Resultado: <i>proveedor simulado (modo mock): sin clave real que probar</i>",
+                "· Modo: mock",
+            ]
+        hint = ""
+        if not result["ok"] and result["hint"]:
+            hint = "\n\n❗ " + esc(result["hint"])
+        text = (
+            "<b>🔐 Prueba de credenciales (solo lectura)</b>\n\n"
+            "<b>Pasarela NOWPayments</b>\n" + "\n".join(gateway_lines)
+            + "\n\n<b>Proveedor HProxy</b>\n" + "\n".join(provider_lines)
+            + hint
+            + "\n\n<i>Solo consultas GET autenticadas: no se crea ninguna factura, "
+            "pago ni pedido.</i>"
+        )
+        rows = [
+            [btn("🔁 Repetir prueba", AdminCB(section="maintenance", action="test_auth").pack())],
+            [btn("‹ Mantenimiento", AdminCB(section="maintenance").pack())],
+            [btn("‹ Panel", AdminCB(section="dash").pack())],
+        ]
+        await safe_edit(call.message, text, kb(rows))
         await call.answer()
         return
 
@@ -389,6 +457,7 @@ async def _render_maintenance(call: CallbackQuery, bundle) -> None:
     rows = [
         [btn("🔁 Aprovisionamiento: " + ("ON → OFF" if live else "OFF → ON"),
              AdminCB(section="maintenance", action="toggle_live").pack())],
+        [btn("🔐 Probar credenciales", AdminCB(section="maintenance", action="test_auth").pack())],
         [btn("🔄 Sincronizar catálogo", AdminCB(section="maintenance", action="sync_catalog").pack())],
         [btn("💵 Balance manual", AdminCB(section="maintenance", action="set_balance").pack()),
          btn("🔔 Umbral saldo", AdminCB(section="maintenance", action="set_min_balance").pack())],
