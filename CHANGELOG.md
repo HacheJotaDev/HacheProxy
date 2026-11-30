@@ -30,3 +30,21 @@ Primera versión completa de HJ Proxy Store (proyecto independiente de BotUlp).
 ### Seguridad
 - Se entrega con `LIVE_ORDERS_ENABLED=false`: ninguna operación real sin activación explícita.
 - `.env.example` sin credenciales; `.gitignore` excluye secretos y bases locales.
+
+### Instalación (actualización 2026-11-30 — VPS InterServer Ubuntu 26.04.1 LTS)
+- `scripts/install.sh` reescrito como **instalador interactivo seguro**: secretos ocultos con
+  `read -rs`, validación de formatos (BOT_TOKEN, ADMIN_IDS, MARKUP_PERCENT, URLs), `.env` con
+  `umask 077` + `chmod 600`, resumen final con secretos enmascarados y backup `.env.bak-*`
+  antes de reconfigurar.
+- Claves generadas automáticamente: `POSTGRES_PASSWORD`, `NOWPAYMENTS_PATH_TOKEN`,
+  `DATA_ENCRYPTION_KEY` (Fernet) y `BOT_WEBHOOK_SECRET`.
+- `LIVE_ORDERS_ENABLED=false` forzado (el instalador revierte `true` a `false`).
+- Preflight de sistema: detección Ubuntu 24.04/26.04 LTS, RAM/disco, creación de swap 2 GB,
+  instalación de Docker + Compose v2 (repo oficial con soporte 26.04 y fallback a `docker.io`).
+- Modo `--gen-env-only` (reconfigurar sin Docker) y `--selftest` (prueba de validadores).
+- docker-compose: límites de memoria (`app` 512 MB, `db` 768 MB), `pids_limit`, `nofile`,
+  `maintenance_work_mem=32MB`; Dockerfile con `MALLOC_ARENA_MAX=2` para 1 vCPU / 2 GB RAM.
+- `docs/instalacion.md` reescrita para VPS InterServer (Ubuntu 26.04.1 LTS): comandos en orden,
+  revisión de seguridad del procedimiento, consumo de memoria esperado y pruebas con mocks.
+- Corrección del instalador: los prompts ahora se emiten a `stderr` (antes contaminaban el valor
+  capturado en la sustitución de comandos) y `rand_str` ya no muere por SIGPIPE.

@@ -1,5 +1,6 @@
 # HJ Proxy Store — composición para VPS (1-2 GB RAM)
-# Uso: cp .env.example .env && nano .env && docker compose up -d --build
+# Uso recomendado: bash scripts/install.sh (instalador interactivo seguro)
+#   o manual: cp .env.example .env && nano .env && docker compose up -d --build
 services:
   db:
     image: postgres:16-alpine
@@ -18,10 +19,16 @@ services:
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
-    # PostgreSQL contenido para VPS pequeñas
+    # PostgreSQL contenido para VPS pequeñas + límites duros de memoria
     command: >
       postgres -c shared_buffers=128MB -c max_connections=40
       -c effective_cache_size=256MB -c work_mem=4MB
+      -c maintenance_work_mem=32MB
+    mem_limit: 768m
+    mem_reservation: 256m
+    pids_limit: 128
+    ulimits:
+      nofile: { soft: 1024, hard: 2048 }
 
   app:
     build: .
@@ -39,6 +46,11 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "5" }
     stop_grace_period: 30s
+    mem_limit: 512m
+    mem_reservation: 128m
+    pids_limit: 128
+    ulimits:
+      nofile: { soft: 1024, hard: 2048 }
 
 volumes:
   pgdata:
