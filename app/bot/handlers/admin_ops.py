@@ -49,45 +49,150 @@ def _cancel_kb():
 # ---------------------------------------------------------------- catálogo
 
 
-async def _render_catalog(call: CallbackQuery, bundle) -> None:
-    """Pinta la vista principal del catálogo. No responde el callback:
-    cada handler responde exactamente una vez (v1.1: las recursiones de
-    1.0.x respondían dos veces y Telegram rechazaba la segunda con
-    QUERY_ID_INVALID, disparando además el manejador de errores)."""
-    products = await bundle.catalog.all_products(limit=12)
-    lines = ["<b>🗂 Catálogo</b> (primeros 12)", ""]
+CATALOG_PAGE_SIZE = 8
+
+
+async def _render_catalog(call: CallbackQuery, bundle, page: int = 0, show_retired: bool = False) -> None:
+    """Pinta el catálogo administrativo paginado (v1.4.0, BUG-03).
+
+    Antes solo se veían «los primeros 12» y los demo retirados seguían en la
+    lista. Ahora: paginación con TOTAL real, «retired» oculto por defecto
+    (toggle) y costes tri-state — nunca $0.00: «Precio pendiente de verificar».
+    No responde el callback (cada handler responde exactamente una vez).
+    """
+    products, total, total_pages = await bundle.catalog.admin_catalog_page(
+        page, CATALOG_PAGE_SIZE, include_retired=show_retired
+    )
+    title = "<b>🗂 Catálogo retirado</b>" if show_retired else "<b>🗂 Catálogo</b>"
+    lines = [f"{title} — {total} productos (página {page + 1}/{total_pages})", ""]
     rows = []
     for p in products:
         mark = "✅" if p.enabled else "❌"
-        avail = "" if p.available else " · sin stock en proveedor"
+        state_badge = {"active": "", "parked": " · APARCADO", "retired": " · RETIRADO"}.get(
+            p.state or "active", f" · {p.state}"
+        )
+        if p.cost_cents is None:
+            cost_label = "Precio pendiente de verificar"
+        else:
+            cost_label = f"costo {fmt_usd(p.cost_cents)}/{esc(p.unit)}"
+        list_label = f" · público {fmt_usd(p.list_cents)}/{esc(p.unit)}" if p.list_cents else ""
+        avail = "" if p.available else " · sin disponibilidad en proveedor"
         lines.append(
             f"{mark} <b>#{p.id}</b> {esc(p.name or p.provider_product_id)}\n"
-            f"    {esc(p.category)} · costo {fmt_usd(p.cost_cents)}/{esc(p.unit)}{avail}"
+            f"    {esc(p.category)} · {cost_label}{list_label}{avail}{state_badge}"
         )
         rows.append([
             btn("⏸ Deshabilitar" if p.enabled else "▶ Habilitar",
                 AdminCB(section="catalog", action="toggle", arg=str(p.id)).pack()),
             btn("🧮 Recargo", AdminCB(section="catalog", action="markup", arg=str(p.id)).pack()),
         ])
-    lines.append("\n<i>El recargo se aplica sobre el costo; «quitar» hereda del global.</i>")
-    rows.append([btn("🔄 Sincronizar con HProxy", AdminCB(section="catalog", action="sync").pack())])
+    if not products:
+        lines.append("· Sin productos que mostrar.")
+    lines.append("\n<i>El recargo se aplica sobre el costo verificado; «quitar» hereda del global.</i>")
+    nav = []
+    if total_pages > 1:
+        # La vista de retirados usa su propia acción (CallbackData de aiogram
+        # prohíbe «:» en los valores: no se puede codificar «N:r» en arg).
+        page_action = "page_r" if show_retired else "page"
+        if page > 0:
+            nav.append(btn("‹ Anterior", AdminCB(section="catalog", action=page_action, arg=str(page - 1)).pack()))
+        nav.append(btn(f" pág {page + 1}/{total_pages} ", "noop"))
+        if page < total_pages - 1:
+            nav.append(btn("Siguiente ›", AdminCB(section="catalog", action=page_action, arg=str(page + 1)).pack()))
+        rows.append(nav)
+    rows.append([
+        btn("💰 Informe de costos", AdminCB(section="catalog", action="costs").pack()),
+        btn("💵 Verificar costes", AdminCB(section="catalog", action="verify_costs").pack()),
+    ])
+    rows.append([
+        btn("🙈 Ocultar retirados" if show_retired else "👁 Ver retirados",
+             AdminCB(section="catalog", action="retired", arg="0" if show_retired else "1").pack()),
+        btn("🔄 Sincronizar", AdminCB(section="catalog", action="sync").pack()),
+    ])
     rows.append([btn("‹ Panel", AdminCB(section="dash").pack())])
     await safe_edit(call.message, "\n".join(lines), kb(rows))
+
+
+async def _send_costs_report(call: CallbackQuery, bundle, actor_id: int) -> None:
+    """Informe COMPLETO de costos comerciales (v1.4.0, BUG-02).
+
+    Solo lectura (GET /price + /price-list + datos sincronizados): producto,
+    identificador, unidad, coste de revendedor (yourCostCents), precio público
+    del proveedor (listCents), cantidades y disponibilidad; variaciones por
+    país/periodo cuando el producto se vende por dirección. Lo no verificado
+    se muestra como «pendiente» con su error: NADA se estima ni se inventa.
+    """
+    report = await bundle.catalog.costs_report(bundle.hproxy)
+    header = ["<b>💰 Informe de costos comerciales</b> (solo lectura)", ""]
+    blocks: list[str] = []
+    for r in report:
+        b = [f"📦 <b>{esc(r.name or r.provider_product_id)}</b> — <code>{esc(r.provider_product_id)}</code>"]
+        allowed = (
+            ", ".join(str(q) for q in r.allowed_quantities) if r.allowed_quantities else "libres"
+        )
+        b.append(
+            f"   Unidad: {esc(r.unit)} · Mín {r.min_quantity}"
+            + (f" · Máx {r.max_quantity}" if r.max_quantity else "")
+            + f" · Cantidades: {allowed}"
+        )
+        if r.cost_cents is not None:
+            b.append(f"   Costo revendedor: <b>{fmt_usd(r.cost_cents)}/{esc(r.unit)}</b>")
+        else:
+            b.append("   Costo revendedor: <i>pendiente de verificar</i>")
+        if r.list_cents is not None:
+            b.append(f"   Precio público del proveedor: {fmt_usd(r.list_cents)}/{esc(r.unit)}")
+        for ln in r.variations[:6]:
+            b.append(
+                f"   · {esc(ln.country or '?')}/{ln.period_days or '?'}d: "
+                + (f"costo {fmt_usd(ln.your_cost_cents)}" if ln.your_cost_cents is not None else "costo ?")
+                + (f" · público {fmt_usd(ln.list_cents)}" if ln.list_cents is not None else "")
+                + ("" if ln.available else " · AGOTADO")
+            )
+        if r.error:
+            b.append(f"   ⚠️ {esc(r.error[:100])}")
+        state = r.state or "active"
+        avail = "disponible" if r.available else "sin disponibilidad"
+        b.append(f"   Estado: {esc(state)} · {avail}")
+        blocks.append("\n".join(b))
+    if not blocks:
+        blocks = ["· Catálogo vacío: sincroniza primero."]
+
+    # Telegram: máx. 4096 caracteres por mensaje → se parte en varios.
+    chunks: list[str] = []
+    current = header.copy()
+    for block in blocks:
+        if len("\n\n".join(current)) + len(block) > 3600:
+            chunks.append("\n\n".join(current))
+            current = []
+        current.append(block)
+    chunks.append("\n\n".join(current))
+    await safe_edit(
+        call.message,
+        chunks[0],
+        kb([
+            [btn("🔁 Actualizar", AdminCB(section="catalog", action="costs").pack())],
+            [btn("‹ Catálogo", AdminCB(section="catalog").pack())],
+        ]),
+    )
+    for extra in chunks[1:]:
+        await call.message.answer(extra)
+    logger.info("Informe de costos generado por admin %s", actor_id)
 
 
 @router.callback_query(AdminCB.filter(F.section == "catalog"))
 async def catalog_section(call: CallbackQuery, callback_data: AdminCB, bundle, state: FSMContext):
     action = callback_data.action or ""
+    arg = callback_data.arg or ""
     if action == "toggle":
-        pid = int(callback_data.arg)
+        pid = int(arg)
         product = await bundle.catalog.get(pid)
         if product:
             await bundle.catalog.set_enabled(pid, not product.enabled, actor_id=call.from_user.id)
         await call.answer("Actualizado")
-        await _render_catalog(call, bundle)
+        await _render_catalog(call, bundle, page=0)
         return
     if action == "markup":
-        pid = int(callback_data.arg)
+        pid = int(arg)
         await state.update_data(intent=f"product_markup:{pid}")
         await state.set_state(AdminStates.waiting_value)
         await safe_edit(
@@ -100,11 +205,37 @@ async def catalog_section(call: CallbackQuery, callback_data: AdminCB, bundle, s
     if action == "sync":
         result = await bundle.catalog.sync_catalog(bundle.hproxy, actor_id=call.from_user.id)
         await call.answer("Sincronizado" if result.get("ok") else "Fallo de sincronización", show_alert=True)
-        await _render_catalog(call, bundle)
+        await _render_catalog(call, bundle, page=0)
+        return
+    if action in ("page", "page_r"):
+        await call.answer()
+        await _render_catalog(
+            call, bundle,
+            page=int(arg) if arg.isdigit() else 0,
+            show_retired=action == "page_r",
+        )
+        return
+    if action == "retired":
+        await call.answer()
+        await _render_catalog(call, bundle, page=0, show_retired=arg == "1")
+        return
+    if action == "costs":
+        await call.answer("Generando informe (solo lectura)…")
+        await _send_costs_report(call, bundle, call.from_user.id)
+        return
+    if action == "verify_costs":
+        # v1.4.0 (BUG-01): verifica cada coste contra el price door oficial
+        # (GET /price, solo lectura). Los que fallen quedan «pendiente».
+        result = await bundle.catalog.verify_costs(bundle.hproxy, actor_id=call.from_user.id)
+        await call.answer(
+            f"Verificados: {result['verified']} · Pendientes: {result['pending']} · Fallos: {result['failed']}",
+            show_alert=True,
+        )
+        await _render_catalog(call, bundle, page=0)
         return
 
     await state.clear()
-    await _render_catalog(call, bundle)
+    await _render_catalog(call, bundle, page=0)
     await call.answer()
 
 
@@ -186,6 +317,7 @@ async def clients_section(call: CallbackQuery, callback_data: AdminCB, bundle, s
 @router.callback_query(AdminCB.filter(F.section == "incidents"))
 async def incidents_section(call: CallbackQuery, callback_data: AdminCB, bundle, state: FSMContext):
     action = callback_data.action or ""
+    arg = callback_data.arg or ""
     if action == "order":
         oid = int(callback_data.arg)
         order = await bundle.session.get(Order, oid)
@@ -303,15 +435,50 @@ async def incidents_section(call: CallbackQuery, callback_data: AdminCB, bundle,
         await call.answer()
         return
 
+    if action == "cancel_obsolete":
+        # v1.4.0 (BUG-06): cancelación auditada de un pedido awaiting_payment
+        # obsoleto (sin pago verificado). Jamás se cancelan pagos válidos ni
+        # se borra registro financiero: solo el pedido pendiente residual.
+        oid = int(arg)
+        order = await bundle.session.get(Order, oid)
+        if order is None or order.status != "awaiting_payment":
+            await call.answer("El pedido no está pendiente de pago", show_alert=True)
+            return
+        ok = await bundle.orders.cancel_pending(
+            order,
+            "Cancelado por administración: pedido obsoleto sin pago verificado.",
+            actor="admin",
+        )
+        await audit.log(
+            bundle.session, "order.obsolete_cleanup",
+            actor_type="admin", actor_id=call.from_user.id, entity_type="order", entity_id=order.id,
+            data={"number": order.number, "manual": True},
+        )
+        await bundle.session.commit()
+        await call.answer("Cancelado" if ok else "Ya no estaba pendiente", show_alert=True)
+        await _render_incidents(call, bundle)
+        return
+
     # Vista principal
     await state.clear()
     await _render_incidents(call, bundle)
     await call.answer()
 
 
+@router.callback_query(F.data == "noop")
+async def _noop(call: CallbackQuery):
+    """Botón informativo (indicador de página): se responde sin acción."""
+    await call.answer()
+
+
 async def _render_incidents(call: CallbackQuery, bundle) -> None:
-    """Pinta la vista principal de incidencias (sin responder el callback)."""
+    """Pinta la vista principal de incidencias (sin responder el callback).
+
+    v1.4.0 (BUG-06): incluye pedidos awaiting_payment antiguos con limpieza
+    administrativa auditada (solo pedidos sin pago verificado).
+    """
     reviews = await bundle.orders.by_status("review", limit=5)
+    stale = await bundle.orders.stale_awaiting_payment(older_than_hours=2, limit=10)
     tickets = await support_service.open_tickets(bundle.session, limit=5)
     reports = await abuse_service.open_reports(bundle.session, limit=5)
     lines = ["<b>🚨 Incidencias</b>", ""]
@@ -325,7 +492,15 @@ async def _render_incidents(call: CallbackQuery, bundle) -> None:
     lines.append(f"<b>Reportes de abuso</b> · {len(reports)}")
     for r in reports:
         rows.append([btn(f"Reporte #{r.id} ({esc(r.category)})", AdminCB(section="incidents", action="abuse", arg=str(r.id)).pack())])
-    if not (reviews or tickets or reports):
+    # v1.4.0: pedidos antiguos pendientes de pago (residuales de pruebas):
+    # nunca se tocan pagos válidos — solo awaiting_payment sin pago verificado.
+    lines.append(f"<b>Awaiting_payment antiguos</b> · {len(stale)}")
+    for o in stale:
+        rows.append([btn(
+            f"🧹 Cancelar obsoleto {esc(o.number)}",
+            AdminCB(section="incidents", action="cancel_obsolete", arg=str(o.id)).pack(),
+        )])
+    if not (reviews or tickets or reports or stale):
         lines.append("\n✅ Sin incidencias abiertas.")
     rows.append([btn("‹ Panel", AdminCB(section="dash").pack())])
     await safe_edit(call.message, "\n".join(lines), kb(rows))
@@ -404,6 +579,10 @@ async def maintenance_section(call: CallbackQuery, callback_data: AdminCB, bundl
         result = await bundle.catalog.sync_catalog(bundle.hproxy, actor_id=call.from_user.id)
         await call.answer("Sincronizado" if result.get("ok") else "Fallo", show_alert=True)
         await _render_maintenance(call, bundle)
+        return
+    if action == "coins":
+        await call.answer("Consultando (solo lectura)…")
+        await _render_coins(call, bundle)
         return
     if action == "set_balance":
         await state.update_data(intent="provider_balance")
@@ -524,6 +703,7 @@ async def _render_maintenance(call: CallbackQuery, bundle) -> None:
         if mock_provider
         else f"{fmt_usd(balance) if balance is not None else '—'} (comercial)"
     )
+    counts = await bundle.catalog.counts()
     text = (
         "<b>🔧 Mantenimiento</b>\n\n"
         "<b>Comercio</b>\n"
@@ -532,7 +712,9 @@ async def _render_maintenance(call: CallbackQuery, bundle) -> None:
         f"· Balance: {balance_label}\n"
         f"· Umbral de alerta: {fmt_usd(threshold)}\n"
         f"· Modo proveedor: <b>{'SIMULADO (catálogo DEMO — no apto para venta real)' if mock_provider else 'live (comercial)'}</b>\n"
-        "\n<b>Pasarela</b>\n"
+        f"· Productos: {counts['available']} disponibles · {counts['enabled']} a la venta · "
+        f"{counts['pending_cost']} con precio pendiente de verificar · {counts['retired']} retirados"
+        "\n\n<b>Pasarela</b>\n"
         f"· Entorno NOWPayments: <b>{esc(bundle.settings.nowpayments_environment)}</b>"
         f" ({esc(bundle.settings.nowpayments_base_url)})\n"
         f"· Tolerancia de precio: {bundle.settings.price_drift_tolerance_percent}%"
@@ -541,12 +723,73 @@ async def _render_maintenance(call: CallbackQuery, bundle) -> None:
         [btn("🔁 Aprovisionamiento: " + ("ON → OFF" if live else "OFF → ON"),
              AdminCB(section="maintenance", action="toggle_live").pack())],
         [btn("🔐 Probar credenciales", AdminCB(section="maintenance", action="test_auth").pack())],
-        [btn("🔄 Sincronizar catálogo", AdminCB(section="maintenance", action="sync_catalog").pack())],
+        [btn("💱 Monedas", AdminCB(section="maintenance", action="coins").pack()),
+         btn("🔄 Sincronizar catálogo", AdminCB(section="maintenance", action="sync_catalog").pack())],
         [btn("💵 Balance manual", AdminCB(section="maintenance", action="set_balance").pack()),
          btn("🔔 Umbral saldo", AdminCB(section="maintenance", action="set_min_balance").pack())],
         [btn("‹ Panel", AdminCB(section="dash").pack())],
     ]
     await safe_edit(call.message, text, kb(rows))
+
+
+async def _render_coins(call: CallbackQuery, bundle) -> None:
+    """v1.4.0 (BUG-04): diagnóstico de monedas, distinguiendo causas reales.
+
+    Contrasta las tres fuentes oficiales (monedas del comercio con clave,
+    monedas generales públicas y monedas habilitadas en esta tienda) y
+    distingue una lista VACÍA real de un error HTTP, timeout o fallo de
+    interpretación. Solo consultas GET: este bot jamás cambia ajustes de la
+    cuenta NOWPayments (compartida con otras tiendas).
+    """
+    diag = await bundle.payments.diagnose_coins()
+    m, pub = diag["merchant"], diag["public"]
+    merchant_line = (
+        f"· Monedas del comercio (GET /merchant/coins): <b>{m['count']}</b>"
+        + (f" — muestra: {esc(', '.join(m['sample']))}" if m["sample"] else "")
+        + (f" · forma de la respuesta: {esc(m['shape'])}" if m.get("shape") else "")
+    )
+    if m["status"] != "ok":
+        merchant_line = (
+            f"· Monedas del comercio: <b>⛔ {esc(m['status'])}</b> ({esc(m['error'])})"
+        )
+    pub_line = (
+        f"· Monedas generales (GET /currencies, público): {pub['count']} disponibles"
+        + (f" — muestra: {esc(', '.join(pub['sample'][:5]))}" if pub["sample"] else "")
+        if pub["status"] == "ok"
+        else f"· Monedas generales: ⛔ {esc(pub['status'])} ({esc(pub['error'])})"
+    )
+    store = diag["store"]
+    store_line = (
+        "· Monedas habilitadas en esta tienda: " + (esc(", ".join(store)) if store else "lista propia vacía (se usan las del comercio)")
+    )
+    conclusion_map = {
+        "ok": "✅ La pasarela reporta monedas del comercio.",
+        "empty_merchant_coins": (
+            "⛔ La API responde, pero tu comercio NOWPayments tiene <b>0 monedas habilitadas</b>. "
+            "Actívalas en el panel de NOWPayments con la cuenta del titular: "
+            "<b>Account → Coin settings (Coins)</b>. Este bot NO cambia ese ajuste "
+            "(la cuenta es compartida con otras tiendas)."
+        ),
+        "merchant_coins_error": (
+            "⚠️ La API general responde, pero la consulta de monedas del comercio "
+            f"falló ({esc(m['error'])}): revisa la clave API y su entorno."
+        ),
+        "api_unreachable": "⛔ La API de NOWPayments no responde (red o HTTP).",
+    }
+    text = (
+        "<b>💱 Monedas de pago (diagnóstico de solo lectura)</b>\n\n"
+        f"{merchant_line}\n{pub_line}\n{store_line}\n\n"
+        "<b>Conclusión</b>\n" + conclusion_map.get(diag["conclusion"], esc(diag["conclusion"]))
+        + "\n\n<i>Solo consultas GET autenticadas: nada se crea ni se modifica "
+        "en la cuenta NOWPayments.</i>"
+    )
+    await safe_edit(
+        call.message, text,
+        kb([
+            [btn("🔁 Repetir diagnóstico", AdminCB(section="maintenance", action="coins").pack())],
+            [btn("‹ Mantenimiento", AdminCB(section="maintenance").pack())],
+        ]),
+    )
 
 
 # ---------------------------------------------------------------- exportación

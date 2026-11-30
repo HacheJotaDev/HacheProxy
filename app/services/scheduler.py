@@ -75,9 +75,33 @@ class Reconciler:
 
             # Catálogo por antigüedad
             report["catalog"] = await self._maybe_sync_catalog(bundle)
+            # v1.4.0: costes frescos contra el price door (máx. cada 12 h).
+            if report["catalog"].get("ok"):
+                report["costs"] = await self._maybe_verify_costs(bundle)
 
             await session.commit()
         return report
+
+    async def _maybe_verify_costs(self, bundle) -> dict:
+        """v1.4.0 (BUG-01): re-verifica costes si hace más de 12 h.
+
+        Docs oficiales: los precios se refrescan a diario («from the day's
+        price refresh»). La verificación es de solo lectura (GET /price por
+        producto disponible) y solo se repite si la última tiene más de 12 h
+        — sin martillear el price door en cada ciclo.
+        """
+        rows = [p for p in await bundle.catalog.all_products(limit=500) if p.available]
+        now = datetime.now(timezone.utc)
+        # SQLite devuelve datetimes sin zona: se reinterpretan como UTC.
+        def _aware(dt):
+            return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        freshest = max(
+            (_aware(p.cost_verified_at) for p in rows if p.cost_verified_at), default=None
+        )
+        if freshest is not None and (now - freshest).total_seconds() < 12 * 3600:
+            return {"ok": True, "skipped": True}
+        result = await bundle.catalog.verify_costs()
+        return {"ok": True, **{k: result[k] for k in ("verified", "pending", "failed")}}
 
     async def _sync_provider_balance(self, bundle) -> dict:
         try:

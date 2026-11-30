@@ -104,9 +104,20 @@ class Product(Base):
     description: Mapped[str | None] = mapped_column(Text)
     shape: Mapped[str] = mapped_column(String(16), default="per_gb")
     unit: Mapped[str] = mapped_column(String(16), default="GB")
-    # Costo comercial del proveedor por unidad (céntimos). En clave de reventa,
-    # GET /products devuelve los precios del revendedor (yourCostCents).
-    cost_cents: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # v1.4.0 (BUG-01): ciclo de vida según el proveedor (state oficial del
+    # ProductDto): active | parked | retired. «retired» = retirado del listado
+    # remoto: se conserva la fila (historial/clave foránea) pero desaparece
+    # de los menús comerciales y administrativos ordinarios.
+    state: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # v1.4.0 (BUG-01): coste unitario TRI-STATE en céntimos. NULL =
+    # «pendiente de verificar» (la spec no publica coste en /products: se
+    # verifica contra el price door). 0 solo si el proveedor lo declara 0.
+    # Antes un coste ausente se interpretaba como 0 → catálogo a $0.00.
+    cost_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Precio público del proveedor (listCents) por unidad, si se conoce.
+    list_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Momento de la última verificación del coste contra el proveedor.
+    cost_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     cost_currency: Mapped[str] = mapped_column(String(8), default="USD")
     # Guardia anti doble recargo: si el proveedor ya da precio final de reventa, no se recarga.
     cost_is_final_resale: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())

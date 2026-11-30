@@ -77,11 +77,19 @@ async def env(tmp_path):
 
 
 async def seed_catalog(env, *, enabled: bool = True, product_id: str = "residential-lite") -> Product:
-    """Sincroniza el catálogo mock y habilita un producto para venta."""
+    """Sincroniza el catálogo mock y habilita un producto para venta.
+
+    v1.4.0: igual que el arranque real, tras sincronizar se VERIFICAN los
+    costes contra el price door (el mock no publica coste en /products, como
+    la API real): sin verificación el producto queda «pendiente» y no es
+    vendible — exactamente el fallo de los $0.00 en producción.
+    """
     async with env.sm() as session:
         bundle = env.container.bundle(session)
         result = await bundle.catalog.sync_catalog(env.hp)
         assert result["ok"]
+        result_costs = await bundle.catalog.verify_costs(env.hp)
+        assert result_costs["verified"] >= 1
         product = (
             await session.execute(select(Product).where(Product.provider_product_id == product_id))
         ).scalar_one()

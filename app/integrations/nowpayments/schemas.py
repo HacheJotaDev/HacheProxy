@@ -59,9 +59,18 @@ class NpMinAmount(BaseModel):
 
 
 class NpCurrencies(BaseModel):
+    """GET /currencies y GET /merchant/coins.
+
+    v1.4.0 (BUG-04): la respuesta oficial es {"currencies": [...]} (verificado
+    contra la API real sin clave), pero el cliente tolera también lista plana
+    u objetos con currency/code. `raw` conserva la forma original recibida
+    para diagnóstico: una lista VACÍA real nunca se confunde con un fallo.
+    """
+
     model_config = {"extra": "allow"}
 
     currencies: list[str] = Field(default_factory=list)
+    raw: dict = Field(default_factory=dict)
 
 
 class NpError(Exception):

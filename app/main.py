@@ -172,6 +172,16 @@ async def live_startup_verification(container: AppContainer) -> None:
                 "actualizados %s, remotos %s).",
                 result.get("created"), result.get("updated"), result.get("remote"),
             )
+            # v1.4.0 (BUG-01): el coste de cada producto se VERIFICA contra el
+            # price door (GET /price, solo lectura). Sin coste verificado el
+            # producto queda «pendiente de verificar» y NO es comercializable
+            # (antes: catálogo entero a $0.00).
+            costs = await bundle.catalog.verify_costs(container.hproxy)
+            logger.info(
+                "Arranque: costes verificados contra el price door (verificados %s, "
+                "pendientes %s, fallos %s).",
+                costs.get("verified"), costs.get("pending"), costs.get("failed"),
+            )
         else:
             logger.critical(
                 "Arranque: no se pudo verificar el catálogo contra el proveedor "

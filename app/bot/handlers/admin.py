@@ -126,6 +126,9 @@ async def admin_dashboard(call: CallbackQuery, bundle, state: FSMContext):
             f"· Ingresos {fmt_usd(revenue)} · Bruto {fmt_usd(gross)} · Neto {fmt_usd(net)}"
         )
 
+    counts = await bundle.catalog.counts()
+    review_orders = status_counts.get("review", 0)
+    store_coins = await bundle.settings_svc.get_enabled_currencies()
     text = (
         "<b>📊 Dashboard</b>\n\n"
         + "\n".join([_money("Hoy", sums_today), "", _money("Últimos 7 días", sums_week), "",
@@ -135,7 +138,13 @@ async def admin_dashboard(call: CallbackQuery, bundle, state: FSMContext):
         + "\n\n<b>Proveedor</b>\n"
         f"· Saldo: {fmt_usd(balance) if balance is not None else '—'} (umbral {fmt_usd(threshold)})\n"
         f"· Aprovisionamiento real: <b>{'✅ habilitado' if live else '⛔ deshabilitado'}</b>\n"
-        "\n<b>Pendiente de gestión</b>\n"
+        "\n<b>Catálogo</b>\n"
+        f"· Disponibles: {counts['available']} · A la venta: {counts['enabled']}\n"
+        f"· Precio pendiente de verificar: {counts['pending_cost']} · Retirados: {counts['retired']}\n"
+        f"· Monedas de pago habilitadas en la tienda: {len(store_coins)}"
+        + (f" ({esc(', '.join(store_coins))})" if store_coins else " (las del comercio NOWPayments)")
+        + "\n\n<b>Pendiente de gestión</b>\n"
+        f"· Pedidos en revisión: {review_orders}\n"
         f"· Tickets abiertos: {open_tickets}\n"
         f"· Reportes de abuso: {open_abuse}\n"
         "\n<b>Sistema</b>\n"

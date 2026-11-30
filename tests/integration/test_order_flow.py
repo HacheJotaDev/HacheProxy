@@ -44,14 +44,14 @@ async def test_full_happy_path(env):
         cost = sum(e.debit_cents - e.credit_cents for e in entries if e.entry_type == "cost")
         fee = sum(e.debit_cents - e.credit_cents for e in entries if e.entry_type == "fee")
         assert revenue == order.total_cents
-        # Costo del mock: 20c/GB * 5 = 100c
-        assert cost == 100
+        # Costo del mock: 40c/GB * 5 = 200c (tarifa real negociada del socio)
+        assert cost == 200
         # Beneficio bruto coherente (ingresos − costos − comisiones)
         sums = await ledger_service.sums_by_type(session)
         assert ledger_service.gross_profit_cents(sums) == revenue - cost - fee
 
-        # Balance del proveedor: 50000 - 100
-        assert env.hp.balance_cents == 50_000 - 100
+        # Balance del proveedor: 50000 - 200
+        assert env.hp.balance_cents == 50_000 - 200
 
 
 @pytest.mark.asyncio

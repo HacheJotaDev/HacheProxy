@@ -2,6 +2,76 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.4.0] — 2026-11-30
+
+Corrección integral de errores comerciales (BUG-01…BUG-06). Documentación
+oficial auditada en vivo: spec OpenAPI de HProxy + docs de products/reseller;
+respuestas reales de NOWPayments (/currencies público, /merchant/coins y
+/min-amount sin clave → 403 INVALID_API_KEY con forma exacta documentada).
+
+- **BUG-01 — costos a $0.00**: causa raíz: el parser buscaba `yourCostCents`
+  en el nivel superior del producto, pero la spec (ProductDto) no define
+  NINGÚN campo de coste ahí (el coste viaja en el price door /price,
+  /price-list o en el objeto aditivo «price»). Un coste ausente se leía como
+  0. Ahora el coste es tri-state (NULL = «Precio pendiente de verificar»,
+  jamás 0) y se verifica contra `GET /products/{id}/price` (yourCostCents) al
+  arrancar, en el conciliador (máx. cada 12 h) y con el botón «Verificar
+  costes». Sin coste verificado no hay venta ni cotización: nunca más $0.00.
+  Distingue precio unitario (unitPriceCents) de total (amountCents).
+  Migración 0002 (SQLite/PostgreSQL): cost_cents NULLABLE (los ceros
+  heredados → NULL), columnas state/list_cents/cost_verified_at.
+- **BUG-02 — informe de costos**: «Catálogo → Informe de costos» (solo
+  lectura): nombre, identificador, unidad, coste de revendedor (yourCostCents),
+  precio público del proveedor (listCents), cantidades mín/máx/permitidas,
+  disponibilidad, estado y variaciones por país/periodo del price-list
+  oficial (partner incluido). Nada se estima. También desde consola:
+  `scripts/costs_report.py [--coins] [--json]`.
+- **BUG-03 — productos demo retirados**: lo que el proveedor saca del listado
+  pasa a estado `retired` (fila conservada — claves foráneas intactas) y
+  desaparece del catálogo comercial y del administrativo ordinario
+  («Ver retirados» para consultarlos). Estados oficiales distinguidos:
+  active/parked/retired. Catálogo admin paginado con TOTAL real
+  («N productos (página X/Y)») — antes solo los primeros 12. allowedQuantities
+  (tamaños de pack oficiales) respetados al validar cantidades.
+- **BUG-04 — monedas de NOWPayments**: causa raíz: `_request` envolvía las
+  respuestas tipo array en `{"raw": [...]}`, volviendo muerto el fallback de
+  lista plana, y el catch silencioso convertía CUALQUIER error en «lista
+  vacía». Ahora: el JSON se devuelve tal cual; la extracción tolera las formas
+  reales ({"currencies": [...]}, array plano, objetos {currency|code}); una
+  forma desconocida lanza NpError; una lista vacía es un vacío real.
+  Diagnóstico nuevo «Mantenimiento → Monedas»: contrasta monedas del comercio
+  (GET /merchant/coins), monedas generales (GET /currencies, público — verificado
+  en vivo) y monedas de la tienda, y distingue vacío real (instrucción Coin
+  settings) de error HTTP o de red. El callejón sin monedas avisa al admin
+  con la causa exacta. El bot NUNCA cambia ajustes de la cuenta compartida.
+- **BUG-05 — mínimos y precisión**: el importe de factura se cuantiza con
+  Decimal a 2 decimales exactos (12345c → 123.45, sin ruido binario); el
+  mínimo de la pasarela se compara en USD vía decimal_to_cents (nunca contra
+  la cantidad en cripto) y el mensaje muestra pedido y mínimo; los botones y
+  la factura identifican moneda Y red (usdtbsc → «USDT (BSC (BEP20))») sin
+  transformar el identificador que viaja a la API; la factura distingue
+  importe en USD de cantidad en cripto y aclara qué pasa con un pago por
+  debajo del mínimo (revisión, nunca entrega).
+- **BUG-06 — pedidos antiguos**: «Incidencias» lista los awaiting_payment de
+  más de 2 h con botón «Cancelar obsoleto» por pedido: cancela SOLO pedidos
+  sin pago verificado, con auditoría completa (order.cancelled +
+  order.obsolete_cleanup). Nada pagado se toca; el vencido sigue expirando
+  solo como antes.
+- **Consistencia financiera**: cada factura reserva su coste contra el saldo
+  del proveedor (pedidos abiertos awaiting_payment/paid/processing/review);
+  se emite solo si `saldo − reservado ≥ coste`. Un saldo de $3 ya no puede
+  comprometerse dos veces; las reservas se liberan al cancelar/expirar/completar.
+- **Panel**: Dashboard y Mantenimiento muestran productos disponibles / a la
+  venta / con precio pendiente / retirados, monedas habilitadas, pedidos en
+  revisión e ingresos/costos/beneficios diferenciados — solo datos reales.
+- Mocks fieles a la API real (fue la causa de que BUG-01 no se detectara):
+  /products sin coste en el nivel superior, /price con forma de clave de
+  reventa, /price-list con 400 no_price_list en productos por GB/tier,
+  monedas con las formas reales y perillas (vacío/error/red caída/retirados).
+- Suite: 189 pruebas (163 anteriores + 26 regresiones nuevas), 1 omitida
+  (PostgreSQL real: TEST_POSTGRES_URL). Migración 0002 validada con round-trip
+  real de alembic. Credenciales, .env, claves, PostgreSQL y volúmenes intactos.
+
 ## [1.3.1] — 2026-11-30
 
 Correcciones para producción: la tienda no cobra lo que no puede respaldar.

@@ -103,3 +103,29 @@ simula el ciclo completo con mocks por diseño).
   operaciones reales** hasta completar la lista del punto 2.
 - `NOWPAYMENTS_IPN_SECRET` intacto (lo usa también el otro proyecto).
 - `.env`, PostgreSQL, claves de cifrado y volúmenes: sin cambios.
+
+
+---
+
+## 7. Verificaciones pendientes del titular (v1.4.0 — corrección integral)
+
+Las pruebas automatizadas (189) usan simuladores fieles a la API real; NO son
+una integración comercial verificada. Antes de abrir el gate, verifica EN TU
+CUENTA (todo de solo lectura, sin pedidos):
+
+1. **Tabla de costos real**: en el VPS, `docker compose run --rm app python
+   scripts/costs_report.py` (o en el bot: Catálogo → «Informe de costos»).
+   Contrastar `yourCostCents` con lo negociado (referencias del socio:
+   $0.40/GB Residential Lite, $1.10/GB Residential Premium). Ningún coste
+   debe aparecer como $0.00: si no hay price door para un producto se
+   muestra «pendiente de verificar» y no se vende.
+2. **Monedas de NOWPayments**: `scripts/costs_report.py --coins` (o
+   Mantenimiento → Monedas). Si el comercio tiene **0 monedas** habilitadas,
+   hay que activarlas en el panel de NOWPayments con la cuenta del titular
+   (Account → Coin settings). El bot NUNCA cambia ese ajuste (la cuenta se
+   comparte con otros proyectos): solo lee.
+3. **Saldo y reserva**: con $3 de saldo, los pedidos cuyo coste comprometido
+   (incluidos pedidos abiertos) supere lo disponible se bloquean sin cobro.
+   Recargar el balance antes de abrir el gate para el volumen previsto.
+4. **Pedidos antiguos**: Incidencias muestra los awaiting_payment de más de
+   2 h con «Cancelar obsoleto» (auditado; solo pedidos sin pago verificado).

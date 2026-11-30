@@ -395,15 +395,24 @@ async def accept_terms(call: CallbackQuery, callback_data: ConfCB, bundle, user,
         await call.answer()
         return
     if not has_public_url:
-        # Sin dominio y sin monedas disponibles en ningún sitio: sin salida.
-        # Se avisa sin crear ningún pedido colgado.
-        await safe_edit(
-            call.message,
-            "⛔ La tienda no tiene criptomonedas habilitadas todavía y sin "
-            "dominio público hay que elegir una. Avisa al administrador "
-            "(no se ha creado ningún pedido).",
-            back_home(),
+        # v1.4.0 (BUG-04): sin monedas disponibles en ningún sitio: sin salida.
+        # Sin crear ningún pedido, se avisa al admin con el diagnóstico EXACTO
+        # (lista vacía real del comercio vs error HTTP vs red caída) — la
+        # consulta es de solo lectura y no toca ajustes de la cuenta.
+        diag = await bundle.payments.diagnose_coins()
+        conclusion = {
+            "ok": "la pasarela reporta monedas; revisa la lista propia de la tienda",
+            "empty_merchant_coins": "NOWPayments responde pero el COMERCIO no tiene monedas habilitadas: actívalas en el panel de NOWPayments (Coin settings)",
+            "merchant_coins_error": f"GET /merchant/coins falló ({diag['merchant']['error']})",
+            "api_unreachable": "la API de NOWPayments no responde (error de red o HTTP)",
+        }.get(diag["conclusion"], diag["conclusion"])
+        logger.warning("Selector de moneda sin salida: %s", conclusion)
+        await bundle.notifier.admin_alert(
+            f"⚠️ Selector de moneda sin salida para un cliente: {conclusion}. "
+            f"Monedas del comercio: {diag['merchant']['count']}. "
+            f"Diagnóstico en Mantenimiento → Monedas."
         )
+        await safe_edit(call.message, texts.NO_COINS_TEXT, back_home())
         await call.answer()
         return
     await _create_order_and_invoice(call, bundle, state, user, product, sel, None)

@@ -31,11 +31,31 @@ responde por accidente: ver un ticket no entra en modo respuesta (botón explíc
 
 ## 🗂️ Catálogo
 
-- **Sincronizar con HProxy**: crea/actualiza productos (costo, min/max, disponibilidad).
-  Productos nuevos llegan **deshabilitados** hasta aprobación explícita.
+- **Sincronizar con HProxy**: crea/actualiza productos (estado, min/max, cantidades
+  permitidas, disponibilidad). Productos nuevos llegan **deshabilitados** hasta
+  aprobación explícita.
+- **Paginación con total** (v1.4.0): el catálogo administra muestra
+  «N productos (página X/Y)» con botones Anterior/Siguiente — antes solo se veían
+  los primeros 12.
+- **Precio pendiente de verificar** (v1.4.0): HProxy no publica coste alguno en
+  `GET /products` (la spec no define ningún campo de coste ahí). El coste de cada
+  producto se verifica contra el price door (`GET /products/{id}/price`, solo
+  lectura). Un producto sin coste verificado se muestra como
+  **«Precio pendiente de verificar»** (nunca $0.00) y **no es comercializable**.
+- **Informe de costos** (v1.4.0, solo lectura): tabla completa con nombre,
+  identificador, unidad, coste de revendedor (yourCostCents), precio público del
+  proveedor (listCents), cantidades mín/máx/permitidas, disponibilidad, estado y
+  variaciones por país/periodo (price-list) en los productos por dirección. Nada
+  se estima: lo no verificado aparece como pendiente con su causa.
+- **Verificar costes** (v1.4.0): re-verifica todos los costes contra el price door
+  (también ocurre al arrancar y como máximo cada 12 h en el conciliador).
+- **Retirados** (v1.4.0): un producto que el proveedor saca del listado pasa a
+  estado `retired`: la fila se conserva (los pedidos históricos siguen
+  referenciándola) pero desaparece del catálogo comercial y del administrativo
+  ordinario. «Ver retirados» los muestra para consulta.
 - Habilitar/deshabilitar productos; recargo por producto (`markup_override`,
-  `quitar` para heredar). Si el proveedor retira un producto, se marca no disponible
-  automáticamente.
+  `quitar` para heredar). Estados del proveedor: `active` (vendible),
+  `parked` (aparcado: existe, no se vende), `retired` (retirado).
 
 ## 👥 Clientes
 
@@ -48,6 +68,10 @@ responde por accidente: ver un ticket no entra en modo respuesta (botón explíc
   insuficiente, error de proveedor, pago parcial…). Acciones: **Reintentar
   aprovisionamiento** (misma Idempotency-Key: sin doble cobro) o **Reembolsar** (revoca el
   crédito del cliente en HProxy + asiento de devolución + aviso al cliente).
+- **Awaiting_payment antiguos** (v1.4.0): pedidos pendientes de pago desde hace más de
+  2 horas (residuales de pruebas). Botón **«Cancelar obsoleto»** por pedido: cancela
+  solo pedidos `awaiting_payment` sin pago verificado, con auditoría. Nunca se toca
+  un pedido pagado ni se borra registro financiero.
 - **Tickets**: responder (llega al usuario) — quedan como `answered`.
 - **Abuso**: revisar reportes, suspender al implicado y cerrar con resolución.
 
@@ -69,9 +93,26 @@ responde por accidente: ver un ticket no entra en modo respuesta (botón explíc
   balance como SIMULADO (proveedor mock) o comercial, señala el catálogo DEMO cuando el
   proveedor está simulado y muestra el entorno de NOWPayments con su URL base.
 
+- **Monedas** (v1.4.0, solo lectura): diagnóstico con las tres fuentes oficiales —
+  monedas del comercio (`GET /merchant/coins` con tu clave), monedas generales de la
+  pasarela (`GET /currencies`, público) y monedas habilitadas en la tienda. Distingue
+  **lista vacía real** (tu comercio NOWPayments no tiene monedas habilitadas:
+  actívalas en el panel del titular, Account → Coin settings) de **error HTTP o de
+  red**. El bot NUNCA cambia ajustes de la cuenta NOWPayments (compartida con otros
+  proyectos): solo consulta.
 - **Aprovisionamiento real ON/OFF** (`live_orders_enabled`): gate maestro comercial.
 - **Sincronizar catálogo** manualmente.
 - **Balance manual del proveedor** (si no hay API disponible) y **umbral de alerta**.
+
+### Reserva de saldo (v1.4.0)
+
+Un saldo de $3 no respalda simultáneamente varios pedidos de $3: cada factura
+emitida **reserva** su coste contra el saldo del proveedor (pedidos abiertos:
+`awaiting_payment`, `paid`, `processing`, `review`). Antes de emitir una factura se
+comprueba `saldo − reservado ≥ coste del pedido`; si no, la venta se bloquea con
+alerta al admin (sin cobrar nada). Las reservas se liberan al expirar, cancelarse o
+completarse el pedido. Resto de la seguridad: el 402 del proveedor en
+aprovisionamiento sigue mandando el pedido a revisión.
 
 ## 📤 Exportar / 📝 Auditoría
 

@@ -15,7 +15,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import Message
 
 from app.db.models import Order, Product
-from app.money import fmt_usd
+from app.money import currency_label, fmt_usd
 from app.services.pricing import Quote
 
 STATUS_LABELS = {
@@ -149,13 +149,16 @@ def fmt_invoice(payment) -> str:
     """
     is_direct = not payment.invoice_url
     raw = getattr(payment, "raw_payload", None) or {}
+    # v1.4.0 (BUG-05): importe en USD + cantidad en cripto con MONEDA y RED
+    # identificadas sin ambigüedad (usdtbsc → USDT · BSC (BEP20)).
+    coin = currency_label(payment.pay_currency or "") if payment.pay_currency else ""
     lines = [
         (
             "<b>💳 Pago directo generado</b>" if is_direct
             else "<b>💳 Factura generada</b>"
         ),
-        f"· Importe: <b>{fmt_usd(int(payment.price_amount_usd_cents))}</b>"
-        + (f" en <b>{esc(payment.pay_currency).upper()}</b>" if payment.pay_currency else ""),
+        f"· Importe: <b>{fmt_usd(int(payment.price_amount_usd_cents))} USD</b>"
+        + (f" pagaderos en <b>{esc(coin)}</b>" if coin else ""),
     ]
     if is_direct:
         address = raw.get("pay_address")
@@ -165,12 +168,15 @@ def fmt_invoice(payment) -> str:
         if pay_amount is not None:
             lines.append(
                 f"· Envía exactamente: <b>{esc(str(pay_amount))} "
-                f"{esc((payment.pay_currency or '').upper())}</b>"
+                f"{esc((payment.pay_currency or '').upper())}</b> "
+                f"({esc(coin)}) — red incluida en la moneda elegida"
             )
         lines.append(
             "\n⚠️ Envía el importe EXACTO a esa dirección en una sola "
-            "transacción. El pago se concilia automáticamente con el "
-            "proveedor (consulta firmada); las capturas no son confirmación."
+            "transacción. Importe y cantidad son cosas distintas: el importe "
+            "va en USD y la cantidad en cripto depende de la cotización al "
+            "pagar. Un pago por debajo del mínimo de la pasarela queda en "
+            "revisión (nunca se entrega por un pago incompleto)."
         )
         return "\n".join(lines)
     if payment.invoice_url:

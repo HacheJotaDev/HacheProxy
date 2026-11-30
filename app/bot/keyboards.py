@@ -210,7 +210,10 @@ def currency_keyboard(
     rows: list[list[InlineKeyboardButton]] = []
     chunk: list[InlineKeyboardButton] = []
     for c in currencies:
-        chunk.append(btn(c.upper(), OptCB(action="currency", product_id=product_id, arg=c).pack()))
+        # v1.4.0 (BUG-05): el botón muestra MONEDA y RED (usdtbsc → USDT (BSC
+        # (BEP20))); el identificador que viaja a la API es el oficial exacto.
+        from app.money import currency_label
+        chunk.append(btn(currency_label(c), OptCB(action="currency", product_id=product_id, arg=c).pack()))
         if len(chunk) == 3:
             rows.append(chunk)
             chunk = []

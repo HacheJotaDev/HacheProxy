@@ -50,6 +50,41 @@ def cents_to_decimal(cents: int) -> Decimal:
     return Decimal(cents) / Decimal(100)
 
 
+# v1.4.0 (BUG-05): redes embebidas en los identificares oficiales de
+# NOWPayments (verificado en vivo contra GET /v1/currencies: usdtbsc,
+# usdterc20, usdtton, usdtmatic, usdtarb, usdtsol, ethbsc, bnbbsc…):
+# moneda y red viajan en UN solo identificador oficial.
+NETWORK_SUFFIXES = {
+    "erc20": "Ethereum (ERC20)",
+    "trc20": "TRON (TRC20)",
+    "bsc": "BSC (BEP20)",
+    "ton": "TON",
+    "sol": "Solana",
+    "matic": "Polygon",
+    "arb": "Arbitrum",
+    "base": "Base",
+    "lna": "Lightning",
+    "mainnet": "Ethereum (mainnet)",
+    "erc20l2": "Ethereum L2",
+}
+
+
+def currency_label(identifier: str) -> str:
+    """Identificador oficial de NOWPayments → etiqueta legible con RED.
+
+    «usdtbsc» → «USDT (BSC (BEP20))»; «btc» → «BTC». El identificador que viaja
+    a la API NUNCA se transforma: la etiqueta es solo para mostrar.
+    """
+    ident = (identifier or "").strip().lower()
+    if not ident:
+        return ""
+    for suffix, network in sorted(NETWORK_SUFFIXES.items(), key=lambda kv: -len(kv[0])):
+        if ident.endswith(suffix) and len(ident) > len(suffix):
+            base = ident[: -len(suffix)].upper()
+            return f"{base} ({network})"
+    return ident.upper()
+
+
 def fmt_usd(cents: int) -> str:
     """$1,234.56 — para mostrar en Telegram e informes."""
     return f"${cents_to_decimal(cents):,.2f}"

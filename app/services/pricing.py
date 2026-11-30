@@ -111,6 +111,15 @@ class PricingService:
             cost_total = int(live_quote.total_cents)
             cost_unit = cost_total // max(1, quantity)
         else:
+            # v1.4.0 (BUG-01): sin cotización en vivo, el coste sincronizado
+            # debe estar VERIFICADO. NULL = «pendiente de verificar» (la
+            # spec no publica coste en /products): jamás se cotiza sobre un
+            # coste desconocido reinterpretado como 0.
+            if product.cost_cents is None:
+                raise PricingError(
+                    "Precio pendiente de verificar: el producto no se cotiza ni se "
+                    "vende hasta verificar su coste contra el proveedor."
+                )
             cost_unit = int(product.cost_cents)
             cost_total = cost_unit * quantity
 

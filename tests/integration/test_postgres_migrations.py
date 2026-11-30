@@ -73,7 +73,7 @@ def test_migraciones_completas_sobre_postgresql_real() -> None:
     pool = _pg()
     try:
         # 2) Versión estampada y 13 tablas (12 + alembic_version)
-        assert _qval(pool, "SELECT version_num FROM alembic_version") == "0001"
+        assert _qval(pool, "SELECT version_num FROM alembic_version") == "0002"
         n_tables = _qval(pool, "SELECT count(*) FROM pg_tables WHERE schemaname='public'")
         assert n_tables == 13, f"esperadas 13 tablas, hay {n_tables}"
 
@@ -110,6 +110,26 @@ def test_migraciones_completas_sobre_postgresql_real() -> None:
         assert fila[0]["cost_is_final_resale"] is False
         assert fila[0]["available"] is True
         assert fila[0]["enabled"] is False
+        # 5) REGRESIÓN v1.4.0 (BUG-01): coste tri-state y ciclo de vida.
+        #    cost_cents es NULLABLE (pendiente de verificar ≠ $0.00) y las
+        #    columnas nuevas existen y arrancan limpias.
+        cols = {
+            r["column_name"]: r["is_nullable"]
+            for r in _q(
+                pool,
+                """SELECT column_name, is_nullable FROM information_schema.columns
+                   WHERE table_name='products' AND table_schema='public'""",
+            )
+        }
+        for col in ("state", "list_cents", "cost_verified_at"):
+            assert col in cols, f"falta products.{col} (migración 0002)"
+        assert cols.get("cost_cents") == "YES", "cost_cents debe ser NULLABLE"
+        # Insertar coste NULL (pendiente de verificar) debe ser válido.
+        asyncio.get_event_loop().run_until_complete(
+            pool.execute("UPDATE products SET cost_cents=NULL, state='active' WHERE id=$1", rid)
+        )
+        val = _qval(pool, "SELECT cost_cents FROM products WHERE id=$1", rid)
+        assert val is None
         asyncio.get_event_loop().run_until_complete(
             pool.execute("DELETE FROM products WHERE id=$1", rid)
         )

@@ -35,15 +35,11 @@ async def test_catalog_sync_creates_disabled_products(env):
 async def test_catalog_sync_is_idempotent_and_detects_removal(env):
     
     await seed_catalog(env)
-    # El proveedor retira un producto
-    env.hp.list_products_original = env.hp.list_products
-
-    async def reduced():
-        from app.integrations.hproxy.mock import MOCK_CATALOG, _parse_mock_product
-
-        return [_parse_mock_product(MOCK_CATALOG[0])]
-
-    env.hp.list_products = reduced  # type: ignore[method-assign]
+    # El proveedor retira productos del listado (v1.4.0: perilla del mock)
+    env.hp.hidden_products = {"ipv4-per-gb", "ipv6-per-gb", "isp-rotating",
+                              "isp-dedicated", "mobile-proxies", "scraper-api-credits",
+                              "isp-unlimited", "ipv6-static", "ipv4-dedicated-old",
+                              "residential-premium"}
     async with env.sm() as session:
         bundle = env.container.bundle(session)
         result = await bundle.catalog.sync_catalog(env.hp)
@@ -52,9 +48,21 @@ async def test_catalog_sync_is_idempotent_and_detects_removal(env):
     async with env.sm() as session:
         products = (await session.execute(select(Product))).scalars().all()
         removed = [p for p in products if p.provider_product_id != "residential-lite"]
+        # Lo retirado del listado: sin disponibilidad y marcado retired (la
+        # fila NO se borra — el historial conserva sus claves foráneas).
         assert all(p.available is False for p in removed)
+        assert all(p.state == "retired" for p in removed)
+        assert all(p.id for p in removed)  # filas conservadas
         kept = next(p for p in products if p.provider_product_id == "residential-lite")
         assert kept.available is True
+        assert kept.state == "active"
+        # v1.4.0: los retirados desaparecen del catálogo administrativo normal
+        catalog = env.container.bundle(session).catalog
+        page, total, pages = await catalog.admin_catalog_page(0, include_retired=False)
+        assert all(p.state != "retired" for p in page)
+        page_all, total_all, _ = await catalog.admin_catalog_page(0, include_retired=True)
+        assert total_all > total
+        assert any(p.state == "retired" for p in page_all)
 
 
 @pytest.mark.asyncio
@@ -66,7 +74,7 @@ async def test_mock_order_idempotency(env):
         r2 = await env.hp.create_order(product_id="residential-lite", quantity=5,
                                        idempotency_key="ord-test-1")
         assert r1.order_id == r2.order_id
-        assert env.hp.balance_cents == 50_000 - 100  # un solo cargo
+        assert env.hp.balance_cents == 50_000 - 200  # un solo cargo (40c/GB × 5)
         with pytest.raises(Exception):
             await env.hp.create_order(product_id="residential-lite", quantity=5000,
                                       idempotency_key="ord-test-2")

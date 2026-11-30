@@ -64,8 +64,11 @@ class NowPaymentsClient:
             raise NpError(f"NOWPayments {resp.status_code} en {method} {path}: {message}", status_code=resp.status_code)
         if not resp.content:
             return {}
-        data = resp.json()
-        return data if isinstance(data, dict) else {"raw": data}
+        # v1.4.0 (BUG-04): el JSON se devuelve TAL CUAL (dict, lista o escalar).
+        # Antes las respuestas tipo array se envolvían en {"raw": [...]}, lo que
+        # volvía MUERTO el fallback de lista plana de get_merchant_currencies:
+        # los endpoints de monedas pueden responder array plano.
+        return resp.json()
 
     # ---------------- facturas ----------------
 
@@ -99,6 +102,8 @@ class NowPaymentsClient:
         if cancel_url:
             body["cancel_url"] = cancel_url
         data = await self._request("POST", "/invoice", json_body=body)
+        if not isinstance(data, dict):
+            raise NpError(f"Respuesta inesperada de POST /invoice (no es objeto JSON): {str(data)[:120]}")
         iid = str(data.get("id") or data.get("invoice_id") or "")
         if not iid:
             raise NpError(f"Respuesta de creación de factura sin id: {data}")
@@ -146,6 +151,8 @@ class NowPaymentsClient:
         if ipn_callback_url:
             body["ipn_callback_url"] = ipn_callback_url
         data = await self._request("POST", "/payment", json_body=body)
+        if not isinstance(data, dict):
+            raise NpError(f"Respuesta inesperada de POST /payment (no es objeto JSON): {str(data)[:120]}")
         pid = str(data.get("payment_id") or "")
         if not pid:
             raise NpError(f"Respuesta de creación de pago sin payment_id: {data}")
@@ -178,6 +185,8 @@ class NowPaymentsClient:
 
     async def get_payment(self, payment_id: str) -> NpPayment:
         data = await self._request("GET", f"/payment/{payment_id}")
+        if not isinstance(data, dict):
+            raise NpError(f"Respuesta inesperada de GET /payment/{payment_id}: {str(data)[:120]}")
         return NpPayment(
             payment_id=str(data.get("payment_id") or payment_id),
             invoice_id=data.get("invoice_id") and str(data["invoice_id"]),
@@ -196,27 +205,93 @@ class NowPaymentsClient:
     # ---------------- montos y monedas ----------------
 
     async def get_min_amount(self, currency_from: str = "usd", currency_to: str = "btc") -> NpMinAmount:
+        """GET /min-amount — importe mínimo del par (verificado: exige clave).
+
+        `min_amount` viene expresado en `currency_from` (la moneda de origen
+        del par cotizado): con usd→cripto es un importe en USD, que NUNCA se
+        mezcla con la cantidad en criptomoneda que paga el cliente.
+        """
         data = await self._request(
             "GET", "/min-amount", params={"currency_from": currency_from, "currency_to": currency_to}
         )
+        if not isinstance(data, dict):
+            raise NpError(f"Respuesta inesperada de min-amount (no es objeto JSON): {str(data)[:120]}")
         min_amount = data.get("min_amount")
         if min_amount is None:
             raise NpError(f"Respuesta de min-amount sin min_amount: {data}")
-        return NpMinAmount(min_amount=float(min_amount), currency_from=currency_from, currency_to=currency_to)
+        try:
+            value = float(min_amount)
+        except (TypeError, ValueError) as exc:
+            raise NpError(f"Respuesta de min-amount con valor no numérico: {data}") from exc
+        return NpMinAmount(min_amount=value, currency_from=currency_from, currency_to=currency_to)
+
+    @staticmethod
+    def _extract_currency_list(data: object, *, source: str) -> list[str]:
+        """Extrae una lista de monedas de las formas OFICIALES verificadas.
+
+        - {"currencies": [...]}  — forma oficial (verificada en vivo contra
+          GET /v1/currencies sin clave: responde exactamente así).
+        - ["btc", ...]            — array plano (formas observadas de la API).
+        - {"coins": [...]}        — tolerante.
+        Los elementos pueden ser strings u objetos {currency|code}.
+
+        Distinción crítica (BUG-04): una lista VACÍA se devuelve tal cual
+        (vacío real); una forma NO reconocida lanza NpError — antes el envoltorio
+        de _request convertía silenciosamente lo desconocido en «lista vacía»
+        y el comercio quedaba sin monedas sin diagnóstico alguno.
+        """
+        if isinstance(data, dict):
+            items = data.get("currencies")
+            if items is None:
+                items = data.get("coins")
+        elif isinstance(data, list):
+            items = data
+        else:
+            raise NpError(f"{source}: respuesta con forma no reconocida: {str(data)[:120]}")
+        if items is None:
+            raise NpError(f"{source}: objeto sin lista de monedas reconocible: {str(data)[:120]}")
+        if not isinstance(items, (list, tuple)):
+            raise NpError(
+                f"{source}: «currencies» no es una lista (forma no reconocida): {str(data)[:120]}"
+            )
+        out: list[str] = []
+        for it in items:
+            if isinstance(it, str):
+                out.append(it.lower())
+            elif isinstance(it, dict):
+                coin = it.get("currency") or it.get("code")
+                if coin:
+                    out.append(str(coin).lower())
+        return out
 
     async def get_merchant_currencies(self) -> NpCurrencies:
-        """GET /merchant/coins — monedas habilitadas del comercio.
+        """GET /merchant/coins — monedas habilitadas DEL comercio (con clave).
 
         v1.2.0: la ruta oficial es /merchant/coins (la anterior
-        /merchant/crypto-currencies responde 404 «Endpoint not found» en la
-        API real; fue la causa del 404 del botón «Probar credenciales»).
-        Respuesta oficial: {"currencies": [...]}.
+        /merchant/crypto-currencies responde 404 «Endpoint not found»).
+        Verificado en vivo (v1.4.0): sin clave responde 403 INVALID_API_KEY;
+        la forma oficial documentada es {"currencies": [...]} — pero se
+        toleran también array plano y objetos {currency|code} por elemento.
+        Una lista vacía es un vacío REAL del comercio (las monedas se
+        habilitan en el panel de NOWPayments, Coin settings); cualquier error
+        HTTP o de formato lanza NpError con el estado exacto.
         """
         data = await self._request("GET", "/merchant/coins")
-        currencies = data.get("currencies") if isinstance(data, dict) else None
-        if currencies is None and isinstance(data, list):
-            currencies = data
-        return NpCurrencies(currencies=[str(c) for c in (currencies or [])])
+        coins = self._extract_currency_list(data, source="/merchant/coins")
+        return NpCurrencies(currencies=coins, raw=data if isinstance(data, dict) else {"list": True})
+
+    async def get_currencies(self) -> NpCurrencies:
+        """GET /currencies — monedas GENERALES de la pasarela (público).
+
+        Verificado en vivo (v1.4.0): responde {"currencies": [...]} SIN
+        clave (endpoint público). Se usa para distinguir «la API vive pero el
+        comercio no tiene monedas» de «la API no responde». Los identificares
+        llevan la red embebida (usdtbsc, usdterc20, usdtton, ethbsc…): moneda
+        y red identificadas en un solo valor oficial.
+        """
+        data = await self._request("GET", "/currencies")
+        coins = self._extract_currency_list(data, source="/currencies")
+        return NpCurrencies(currencies=coins, raw=data if isinstance(data, dict) else {"list": True})
 
     @classmethod
     async def probe_auth(cls, api_key: str, base_url: str) -> dict:

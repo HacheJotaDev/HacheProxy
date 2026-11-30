@@ -13,9 +13,12 @@ pagos en criptomonedas vía **NOWPayments**.
 > **Estado comercial**: la app arranca **solo con integraciones reales**
 > (`HPROXY_API_MODE=live` + claves de HProxy y NOWPayments; v1.3.0). Con el
 > gate comercial desactivado (`LIVE_ORDERS_ENABLED=false`, valor por defecto)
-> **no se acepta ningún pago real** ni se emite factura alguna (v1.3.1): solo
-> se venden operaciones respaldadas por saldo verificado del proveedor. Los
-> simuladores viven únicamente en las pruebas automatizadas.
+> **no se acepta ningún pago real** ni se emite factura alguna (v1.3.1). Los
+> costos se verifican contra el proveedor (price door): sin coste verificado
+> no hay venta («Precio pendiente de verificar», jamás $0.00 — v1.4.0) y cada
+> factura reserva su coste contra el saldo disponible (un saldo no se
+> compromete dos veces). Los simuladores viven únicamente en las pruebas
+> automatizadas (fieles a la API real desde v1.4.0).
 
 ---
 
@@ -100,15 +103,33 @@ explícitamente el gate comercial.
 ```bash
 # En el VPS, dentro del directorio de despliegue (el .env ya configurado):
 sudo bash scripts/update.sh      # git pull + build + migraciones + reinicio
-# No toca .env, credenciales, claves de cifrado ni volúmenes (v1.3.1: sin migraciones nuevas)
+# No toca .env, credenciales, claves de cifrado ni volúmenes.
+# v1.4.0 SÍ aplica una migración (0002: coste tri-state + estado de productos);
+# la ejecuta automáticamente y es reversible (downgrade verificado).
 
-# Verificación del arranque (saldo real + catálogo verificado contra el proveedor):
-docker compose logs -f app      # «HProxy: cliente REAL», «Arranque verificado…»
+# Verificación del arranque (saldo real + catálogo + COSTES verificados):
+docker compose logs -f app      # «HProxy: cliente REAL», «Arranque verificado…»,
+                                # «Arranque: costes verificados contra el price door»
 curl -s http://127.0.0.1:8000/health | python3 -m json.tool
 
 # La tienda queda en pre-activación: cualquier intento de pago se corta con
 # «no se ha creado ningún pedido ni se ha cobrado nada». Nada se factura sin
-# saldo verificado del proveedor (v1.3.1).
+# coste verificado y sin saldo disponible del proveedor (v1.4.0: con reserva
+# de saldo: un saldo no se compromete dos veces).
+```
+
+### Informes de solo lectura (v1.4.0)
+
+```bash
+# Informe COMPLETO de costos comerciales (sin secretos, sin pedidos):
+docker compose run --rm app python scripts/costs_report.py
+#    → producto, id, unidad, yourCostCents, listCents, cantidades,
+#      disponibilidad, estado y variaciones país/periodo.
+docker compose run --rm app python scripts/costs_report.py --coins
+#    → monedas del comercio NOWPayments + monedas generales + conclusión.
+#    (si tu comercio tiene 0 monedas: habilítalas en el panel de NOWPayments,
+#     Account → Coin settings — el bot nunca cambia ese ajuste)
+# También desde el bot: Catálogo → «Informe de costos» y Mantenimiento → «Monedas».
 ```
 
 ## Activación a producción (cuando decidas abrir)
@@ -143,6 +164,8 @@ curl -s http://127.0.0.1:8000/health | python3 -m json.tool
 - Libro contable inmutable: correcciones solo con movimientos compensatorios auditados.
 - Gate comercial `LIVE_ORDERS_ENABLED` + alertas de saldo insuficiente del proveedor.
 - v1.3.1: sin factura en pre-activación (gate apagado) ni con saldo del proveedor insuficiente o no verificable: no se cobra lo que no se puede respaldar.
+- v1.4.0: **reserva de saldo** — cada factura compromete su coste (pedidos abiertos); se emite solo si `saldo − reservado ≥ coste`. Importes cuantizados con Decimal (USD exacto a 2 decimales); mínimo de la pasarela comparado en USD; moneda y red identificadas sin ambigüedad (usdtbsc → «USDT (BSC (BEP20))»).
+- v1.4.0: el cliente de NOWPayments usa EXCLUSIVAMENTE GET de lectura (/currencies, /merchant/coins, /min-amount) y POST de factura (/invoice, /payment): nunca toca ajustes de la cuenta compartida con otros proyectos (regresión automatizada).
 
 Documentación completa: [`docs/`](docs/).
 

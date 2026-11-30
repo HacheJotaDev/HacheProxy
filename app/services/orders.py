@@ -107,6 +107,15 @@ class OrderService:
 
     @staticmethod
     def validate_quantity(product: Product, quantity: int) -> None:
+        # v1.4.0: allowedQuantities (spec oficial) = el producto SOLO se
+        # vende en esos tamaños de pack (p. ej. tiers de Mbps).
+        allowed = [int(q) for q in (product.meta or {}).get("allowed_quantities", []) if str(q).isdigit()]
+        if allowed and int(quantity) not in allowed:
+            raise QuantityError(
+                "Este producto solo se vende en estos tamaños: "
+                + ", ".join(str(q) for q in sorted(allowed))
+                + f" {product.unit}."
+            )
         if quantity < product.min_quantity:
             raise QuantityError(
                 f"La compra mínima para {product.name or product.provider_product_id} es "
@@ -669,6 +678,33 @@ class OrderService:
             data={"number": order.number, "reason": reason},
         )
         return True
+
+    async def cancel_obsolete(self, older_than_hours: int, actor_id: int | None = None) -> list[str]:
+        """v1.4.0 (BUG-06): cancela pedidos awaiting_payment obsoletos.
+
+        Registro residual de pruebas anteriores (dashboard: awaiting_payment
+        antiguos). Solo se tocan pedidos awaiting_payment SIN pago verificado:
+        jamás se marca nada como pagado sin evidencia de la pasarela, ni se
+        cancelan pagos válidos, ni se borra movimiento financiero alguno. La
+        cancelación queda en auditoría (order.cancelled) con el motivo y el
+        administrador responsable.
+        """
+        stale = await self.stale_awaiting_payment(older_than_hours, limit=200)
+        numbers: list[str] = []
+        for order in stale:
+            if await self.cancel_pending(
+                order,
+                "Cancelado por administración: pedido obsoleto sin pago verificado.",
+                actor="admin" if actor_id else "system",
+            ):
+                numbers.append(order.number)
+        if numbers and actor_id:
+            await audit.log(
+                self.session, "order.obsolete_cleanup",
+                actor_type="admin", actor_id=actor_id, entity_type="catalog",
+                data={"cancelled": numbers, "older_than_hours": older_than_hours},
+            )
+        return numbers
 
     # ---------------------------------------------------------------- consultas (aislamiento por usuario)
 

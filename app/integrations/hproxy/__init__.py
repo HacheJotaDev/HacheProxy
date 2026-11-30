@@ -3,9 +3,12 @@
 from app.integrations.hproxy.client import HProxyClient
 from app.integrations.hproxy.mock import MockHProxyClient
 from app.integrations.hproxy.schemas import (
+    CostReportRow,
     HProxyError,
     InsufficientResellerBalance,
     MeInfo,
+    PriceList,
+    PriceListLine,
     ProductUnavailable,
     ProviderBalance,
     ProviderOrderResult,
@@ -18,6 +21,7 @@ from app.integrations.hproxy.schemas import (
 __all__ = [
     "HProxyClient",
     "MockHProxyClient",
+    "CostReportRow",
     "HProxyError",
     "InsufficientResellerBalance",
     "MeInfo",
@@ -26,6 +30,8 @@ __all__ = [
     "ProviderOrderResult",
     "ProviderPlan",
     "ProviderPriceChanged",
+    "PriceList",
+    "PriceListLine",
     "ProviderProduct",
     "ProviderQuote",
 ]

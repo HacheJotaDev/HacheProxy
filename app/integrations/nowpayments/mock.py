@@ -17,12 +17,20 @@ from app.integrations.nowpayments.schemas import NpCurrencies, NpError, NpInvoic
 class MockNowPaymentsClient:
     """Misma interfaz que NowPaymentsClient. Estados y montos deterministas."""
 
+    # Formas de respuesta de /merchant/coins observadas/verificadas:
+    # "dict"    → {"currencies": [...]} (forma oficial, verificada en vivo)
+    # "bare"    → ["btc", ...] (array plano — antes rompía el parseo)
+    # "objects" → [{"currency": "btc"}, ...] (objetos por elemento)
+    # "empty"   → {"currencies": []} (vacío REAL del comercio)
+    # "error"   → HTTP 500 (error de la API, distinto de vacío)
     def __init__(self, ipn_secret: str = "mock-ipn-secret", min_amount: float = 2.0):
         self.ipn_secret = ipn_secret
         self.min_amount = min_amount
         self._invoices: dict[str, dict] = {}
         self._payments: dict[str, dict] = {}
         self.expire_immediately: bool = False
+        self.merchant_coins_mode: str = "dict"
+        self.fail_currencies: bool = False   # /currencies público falla (red)
 
     async def aclose(self) -> None:  # pragma: no cover
         return None
@@ -155,7 +163,29 @@ class MockNowPaymentsClient:
         return NpMinAmount(min_amount=self.min_amount, currency_from=currency_from, currency_to=currency_to)
 
     async def get_merchant_currencies(self) -> NpCurrencies:
-        return NpCurrencies(currencies=["btc", "eth", "usdt", "usdc", "xmr", "ton"])
+        """GET /merchant/coins con las formas REALES observadas (BUG-04)."""
+        coins = ["btc", "eth", "usdtbsc", "usdterc20", "usdtton", "trx", "ltc", "xmr"]
+        if self.merchant_coins_mode == "bare":
+            return NpCurrencies(currencies=coins, raw={"list": True})
+        if self.merchant_coins_mode == "objects":
+            return NpCurrencies(
+                currencies=coins,
+                raw={"currencies": [{"currency": c} for c in coins]},
+            )
+        if self.merchant_coins_mode == "empty":
+            return NpCurrencies(currencies=[], raw={"currencies": []})
+        if self.merchant_coins_mode == "error":
+            raise NpError("NOWPayments 500 en GET /merchant/coins: error interno", status_code=500)
+        return NpCurrencies(currencies=coins, raw={"currencies": coins})
+
+    async def get_currencies(self) -> NpCurrencies:
+        """GET /currencies (público): lista general de la pasarela."""
+        if self.fail_currencies:
+            raise NpError("Error de conexión con NOWPayments: red caída", status_code=None)
+        coins = ["btc", "eth", "usdtbsc", "usdterc20", "usdtton", "usdtmatic",
+                 "usdtarb", "usdtsol", "trx", "ltc", "xmr", "sol", "avax",
+                 "bnbbsc", "doge", "ton", "usdc", "dai", "xrp", "cro"]
+        return NpCurrencies(currencies=coins, raw={"currencies": coins})
 
     # ---------------- utilidades de prueba ----------------
 

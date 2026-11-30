@@ -21,10 +21,17 @@ from tests.integration.tg_client import make_client
 
 
 async def _seed_two(env):
-    """Catálogo mock con un producto per_gb y otro per_ip habilitados."""
+    """Catálogo mock con un producto per_gb y otro per_ip habilitados.
+
+    v1.4.0: como el arranque real, tras sincronizar se verifican los costes
+    contra el price door — el mock (igual que la API real) no publica coste
+    en /products, y sin verificación los productos quedan «pendientes».
+    """
     async with env.sm() as session:
         bundle = env.container.bundle(session)
         assert (await bundle.catalog.sync_catalog(env.hp))["ok"]
+        result = await bundle.catalog.verify_costs(env.hp)
+        assert result["verified"] >= 2
         for pid in ("residential-lite", "isp-dedicated"):
             product = await bundle.catalog.get_by_provider_id(pid)
             product.enabled = True

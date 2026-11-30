@@ -22,13 +22,13 @@ import json
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from app.config import Settings
 from app.db.models import Order, Payment, WebhookEvent
 from app.integrations.nowpayments import NpError, NpPayment, verify_ipn_signature
 from app.logging_setup import get_logger
-from app.money import decimal_to_cents, fmt_usd, is_partial
+from app.money import currency_label, decimal_to_cents, fmt_usd, is_partial
 from app.services import audit, ledger
 from app.services.notifier import Notifier
 from app.services.orders import OrderService
@@ -214,7 +214,9 @@ class PaymentService:
 
         GET /merchant/coins (ruta oficial). Se usa para el selector de moneda
         cuando la tienda no tiene lista propia configurada: la pasarela sabe
-        qué monedas acepta la cuenta. Nunca lanza: ante fallo, lista vacía.
+        qué monedas acepta la cuenta. Ante fallo devuelve lista vacía (el
+        flujo de compra no puede adivinar): el diagnóstico exacto — error HTTP,
+        timeout o lista realmente vacía — se distingue con diagnose_coins().
         """
         try:
             res = await self.np.get_merchant_currencies()
@@ -223,17 +225,129 @@ class PaymentService:
             logger.warning("No se pudieron consultar las monedas del comercio: %s", exc)
             return []
 
+    async def diagnose_coins(self) -> dict:
+        """v1.4.0 (BUG-04): diagnóstico de monedas, distinguiendo causas.
+
+        SOLO LECTURA (GET), sin tocar ajustes de la cuenta NOWPayments (que
+        comparte con otras tiendas): contrasta las tres fuentes oficiales:
+        - Monedas del comercio (GET /merchant/coins, con clave de la cuenta).
+        - Monedas generales de la pasarela (GET /currencies, público): si
+          responde, la API está viva aunque el comercio no tenga monedas.
+        - Monedas habilitadas en ESTA tienda (ajuste local persistente).
+
+        Devuelve {"merchant": {"status", "count", "sample", "shape", "error"},
+        "public": {"status", "count", "sample"}, "store": [...], "conclusion",
+        "hint"}: una lista VACÍA del comercio (API viva) se distingue de un
+        error HTTP o timeout, y la pista indica qué habilitar en el panel de
+        NOWPayments (Coin settings) — el cambio lo hace el titular de la
+        cuenta, nunca este bot.
+        """
+        out: dict = {
+            "merchant": {"status": "?", "count": 0, "sample": [], "shape": "", "error": ""},
+            "public": {"status": "?", "count": 0, "sample": [], "error": ""},
+            "store": [],
+            "conclusion": "",
+            "hint": "",
+        }
+        # 1) Monedas del comercio (con clave).
+        try:
+            res = await self.np.get_merchant_currencies()
+            raw = res.raw if isinstance(getattr(res, "raw", None), dict) else {}
+            coins = [str(c).lower() for c in res.currencies]
+            out["merchant"] = {
+                "status": "ok",
+                "count": len(coins),
+                "sample": coins[:8],
+                "shape": ",".join(sorted(raw.keys()))[:80],
+                "error": "",
+            }
+        except NpError as exc:
+            out["merchant"] = {
+                "status": "http_error" if exc.status_code else "network_error",
+                "count": 0, "sample": [], "shape": "",
+                "error": f"HTTP {exc.status_code}" if exc.status_code else str(exc)[:160],
+            }
+        # 2) Monedas generales (públicas): ¿está la API viva?
+        try:
+            public = await self.np.get_currencies()
+            out["public"] = {
+                "status": "ok",
+                "count": len(public.currencies),
+                "sample": [c for c in public.currencies[:8]],
+                "error": "",
+            }
+        except NpError as exc:
+            out["public"] = {
+                "status": "http_error" if exc.status_code else "network_error",
+                "count": 0, "sample": [],
+                "error": f"HTTP {exc.status_code}" if exc.status_code else str(exc)[:160],
+            }
+        # 3) Monedas habilitadas en ESTA tienda (ajuste local).
+        out["store"] = await self.svc.get_enabled_currencies()
+        # 4) Conclusión inequívoca.
+        m = out["merchant"]
+        if m["status"] == "ok" and m["count"] > 0:
+            out["conclusion"] = "ok"
+            out["hint"] = "La pasarela reporta monedas del comercio."
+        elif m["status"] == "ok" and m["count"] == 0:
+            out["conclusion"] = "empty_merchant_coins"
+            out["hint"] = (
+                "La API responde, pero tu comercio NOWPayments no tiene monedas "
+                "habilitadas: actívalas en el panel de NOWPayments (Coin settings "
+                "→ Coins) con la cuenta del titular. Este bot no cambia ajustes "
+                "de la cuenta (compartida con otras tiendas)."
+            )
+        elif out["public"]["status"] == "ok":
+            out["conclusion"] = "merchant_coins_error"
+            out["hint"] = (
+                "La API general responde, pero GET /merchant/coins falló "
+                f"({m['error']}). Revisa la clave API de NOWPayments y su entorno."
+            )
+        else:
+            out["conclusion"] = "api_unreachable"
+            out["hint"] = (
+                "La API de NOWPayments no responde (error de red o HTTP "
+                f"{m['error'] or out['public']['error']}). Revisa conectividad."
+            )
+        return out
+
+    # Estados cuyo coste ya está comprometido contra el saldo del proveedor:
+    # se consumirán al aprovisionarse (paid/processing/review) o se liberarán
+    # al expirar/cancelarse (awaiting_payment). v1.4.0.
+    RESERVING_STATUSES = ("awaiting_payment", "paid", "processing", "review")
+
+    async def _reserved_by_other_orders(self, order_id: int) -> int:
+        """v1.4.0: coste comprometido por otros pedidos abiertos.
+
+        Un saldo de $3 no respalda simultáneamente varios pedidos de $3:
+        cada factura emitida compromete su coste hasta consumirse o liberarse.
+        Se contabiliza el coste cotizado de los pedidos abiertos que aún no se
+        reflejaron en el saldo del proveedor (los completados ya lo hicieron;
+        los cancelados/expirados/reembolsados liberan su reserva).
+        """
+        res = await self.session.execute(
+            select(func.coalesce(func.sum(Order.cost_quote_cents), 0)).where(
+                Order.id != order_id,
+                Order.status.in_(self.RESERVING_STATUSES),
+            )
+        )
+        return int(res.scalar_one())
+
     async def _assert_provider_balance(self, order: Order) -> None:
         """v1.3.1: el proveedor debe poder respaldar el pedido antes de cobrar.
 
         Consulta el saldo REAL del revendedor (GET del proveedor; actualiza
-        la caché del panel con el valor verificado) y exige saldo >= costo
-        cotizado del pedido. Saldo insuficiente o no verificable → sin
-        factura: cobrar sin poder aprovisionar solo genera reembolsos. La
-        alerta al admin se deduplica con «provider_block_alerted» (el
-        conciliador la rearma cuando el saldo se recupera).
+        la caché del panel con el valor verificado) y exige saldo disponible
+        >= costo cotizado del pedido. v1.4.0: «disponible» = saldo − coste ya
+        comprometido por otros pedidos abiertos (reserva): sin ella, varios
+        pedidos podían comprometer el mismo saldo a la vez y acabar todos en
+        reembolso. Saldo insuficiente o no verificable → sin factura: cobrar
+        sin poder aprovisionar solo genera reembolsos. La alerta al admin se
+        deduplica con «provider_block_alerted» (el conciliador la rearma
+        cuando el saldo se recupera).
         """
         cost = int(order.cost_quote_cents)
+        reserved = await self._reserved_by_other_orders(order.id)
         try:
             balance = await self.hproxy.reseller_balance()
         except Exception as exc:
@@ -242,13 +356,15 @@ class PaymentService:
                 "No se pudo verificar la disponibilidad del proveedor; sin factura."
             ) from exc
         await self.svc.set("provider_balance_cents", balance.balance_cents)
-        if balance.balance_cents < cost:
+        available = int(balance.balance_cents) - reserved
+        if available < cost:
             await audit.log(
                 self.session, "payment.blocked_provider_balance",
                 actor_type="system", entity_type="order", entity_id=order.id,
                 data={
                     "number": order.number,
                     "provider_balance_cents": balance.balance_cents,
+                    "reserved_cents": reserved,
                     "cost_cents": cost,
                 },
             )
@@ -256,12 +372,13 @@ class PaymentService:
                 await self.svc.set("provider_block_alerted", True)
                 await self.notifier.admin_alert(
                     f"⛔ VENTA BLOQUEADA: el saldo del proveedor "
-                    f"({fmt_usd(balance.balance_cents)}) no cubre el costo de un pedido "
-                    f"({fmt_usd(cost)}). Recarga el balance para reactivar la venta."
+                    f"({fmt_usd(balance.balance_cents)}, reservado {fmt_usd(reserved)}) "
+                    f"no cubre el costo de un pedido ({fmt_usd(cost)}). "
+                    "Recarga el balance para reactivar la venta."
                 )
             logger.warning(
-                "Factura bloqueada: saldo del proveedor %s < costo %s (pedido %s)",
-                balance.balance_cents, cost, order.number,
+                "Factura bloqueada: saldo del proveedor %s − reservado %s < costo %s (pedido %s)",
+                balance.balance_cents, reserved, cost, order.number,
             )
             raise ProviderBalanceError(
                 f"Saldo del proveedor insuficiente para respaldar el pedido {order.number}."
@@ -291,6 +408,10 @@ class PaymentService:
         await self._assert_provider_balance(order)
 
         total_cents = int(order.total_cents)
+        # v1.4.0 (BUG-05): importe de la factura SIEMPRE con precisión de
+        # céntimos: USD → float de 2 decimales exactos vía Decimal.quantize
+        # (nunca binarios intermedios del estilo 12.340000000000001).
+        price_amount = float((Decimal(total_cents) / Decimal(100)).quantize(Decimal("0.01")))
         if pay_currency:
             pay_currency = pay_currency.lower()
             enabled = await self.svc.get_enabled_currencies()
@@ -300,11 +421,15 @@ class PaymentService:
                 min_amount = await self.np.get_min_amount("usd", pay_currency)
             except NpError as exc:
                 raise PaymentError(f"No se pudo consultar el importe mínimo: {exc}") from exc
-            if total_cents < int(min_amount.min_amount * 100):
+            # El mínimo de la pasarela se expresa en la moneda de origen del
+            # par cotizado (usd): se compara con el importe del pedido en USD.
+            # Nunca se mezcla con la CANTIDAD en criptomoneda del pago.
+            min_cents = decimal_to_cents(Decimal(str(min_amount.min_amount)))
+            if total_cents < min_cents:
                 raise MinAmountError(
-                    f"El importe mínimo para pagar en {pay_currency.upper()} es "
-                    f"${min_amount.min_amount:.2f} y tu pedido es {fmt_usd(total_cents)}. "
-                    "Elige otra cripto o aumenta la cantidad."
+                    f"El importe mínimo para pagar en {currency_label(pay_currency)} es "
+                    f"{fmt_usd(min_cents)} (mínimo de la pasarela) y tu pedido es "
+                    f"{fmt_usd(total_cents)}. Elige otra cripto o aumenta la cantidad."
                 )
 
         if not self.settings.public_base_url:
@@ -316,7 +441,7 @@ class PaymentService:
                 )
             try:
                 direct = await self.np.create_payment(
-                    price_amount=float(Decimal(total_cents) / 100),
+                    price_amount=price_amount,
                     price_currency="usd",
                     pay_currency=pay_currency,
                     order_id=order.number,
@@ -363,7 +488,7 @@ class PaymentService:
 
         try:
             invoice = await self.np.create_invoice(
-                price_amount=float(Decimal(total_cents) / 100),
+                price_amount=price_amount,
                 price_currency="usd",
                 order_id=order.number,
                 order_description=f"HacheProxy — pedido {order.number}",

@@ -41,6 +41,8 @@ from app.integrations.hproxy.schemas import (
     HProxyError,
     InsufficientResellerBalance,
     MeInfo,
+    PriceList,
+    PriceListLine,
     ProductUnavailable,
     ProviderBalance,
     ProviderOrderResult,
@@ -150,6 +152,16 @@ class HProxyClient:
         period_days: int | None = None,
         reseller_customer_id: str | None = None,
     ) -> ProviderQuote:
+        """GET /products/{id}/price — cotización autoritativa.
+
+        Docs oficiales (products): en clave de reventa la respuesta dice
+        `yourCostCents` (lo que nos debit), `amountCents` (lo que paga el
+        cliente), `marginCents`, `listCents` (su precio) y `note`; la spec
+        OpenAPI fija además `unitPriceCents` y `billingType`. SIN
+        X-Reseller-Customer-Id cotizamos NUESTRO coste: `yourCostCents`
+        es la fuente; `amountCents`/`listCents` son el respaldo (su precio,
+        nunca 0 ni nulo reinterpretado).
+        """
         params: dict = {"quantity": quantity}
         if country:
             params["country"] = country
@@ -161,20 +173,67 @@ class HProxyClient:
             params=params,
             headers=self._as_customer(reseller_customer_id),
         )
-        total = self._first_cents(
-            data, ("yourCostCents", "amountCents", "totalCents", "total_cents", "amount_cents")
-        )
-        if total is None:
-            raise HProxyError(f"Cotización sin importe reconocido para {product_id}: {data}")
-        # Respuesta oficial: {amountCents, unitPriceCents, billingType, …}
-        unit = self._first_cents(data, ("unitPriceCents", "unitCostCents", "unitCents", "unit_cents"))
+        if not isinstance(data, dict):
+            raise HProxyError(f"Cotización sin objeto JSON para {product_id}: {type(data).__name__}")
+        cost = self._first_cents(data, ("yourCostCents",))
+        fallback = self._first_cents(data, ("listCents", "amountCents"))
+        if cost is None and fallback is None:
+            raise HProxyError(
+                f"Cotización sin importe reconocido para {product_id} "
+                f"(ni yourCostCents ni listCents/amountCents): {data}"
+            )
         return ProviderQuote(
             product_id=product_id,
             quantity=quantity,
-            total_cents=int(total),
-            unit_cents=int(unit) if unit is not None else None,
+            total_cents=int(cost if cost is not None else fallback),
+            unit_cents=self._first_cents(data, ("unitPriceCents", "unitCents")),
+            amount_cents=self._first_cents(data, ("amountCents",)),
+            list_cents=self._first_cents(data, ("listCents",)),
+            billing_type=data.get("billing_type") if isinstance(data.get("billing_type"), str) else None,
             currency="USD",
-            raw=data if isinstance(data, dict) else {},
+            raw=data,
+        )
+
+    async def price_list(self, product_id: str, *, country: str = "USA", period_days: int | None = None) -> PriceList:
+        """GET /products/{id}/price-list?country=XXX — tabla de periodos.
+
+        Docs oficiales: cada línea lleva `listCents` (su precio para la
+        orden) y `available`; en clave de reventa añade `yourCostCents`,
+        `customerCents` y `marginCents`, y `partner` declara descuento,
+        markup y si el producto está en tu catálogo. Los productos por GB o
+        por tier responden 400 `no_price_list` (no es error del cliente).
+        """
+        params: dict = {"country": country}
+        if period_days:
+            params["period_days"] = period_days
+        data = await self._request("GET", f"/products/{product_id}/price-list", params=params)
+        if not isinstance(data, dict):
+            data = {"raw": data}
+        lines: list[PriceListLine] = []
+        for line in data.get("lines") or []:
+            if not isinstance(line, dict):
+                continue
+            lines.append(
+                PriceListLine(
+                    country=line.get("country") or country,
+                    period_days=line.get("periodDays") or line.get("period_days"),
+                    carrier=line.get("carrier"),
+                    service=line.get("service"),
+                    rotation=line.get("rotation"),
+                    list_cents=self._cents_or_none(line.get("listCents")),
+                    your_cost_cents=self._cents_or_none(line.get("yourCostCents")),
+                    customer_cents=self._cents_or_none(line.get("customerCents")),
+                    margin_cents=self._cents_or_none(line.get("marginCents")),
+                    available=bool(line.get("available", True)),
+                    raw=line,
+                )
+            )
+        return PriceList(
+            lines=lines,
+            countries=[str(c) for c in (data.get("countries") or []) if c],
+            periods=[int(p) for p in (data.get("periods") or []) if str(p).isdigit()],
+            partner=data.get("partner") if isinstance(data.get("partner"), dict) else {},
+            raw=data,
         )
 
     async def product_options(self, product_id: str) -> dict:
@@ -354,6 +413,16 @@ class HProxyClient:
 
     @classmethod
     def _parse_product(cls, item: dict) -> ProviderProduct:
+        """ProductDto real → ProviderProduct. Coste tri-state (BUG-01).
+
+        La spec (ProductDto) NO define coste alguno en el nivel superior: los
+        importes van en el objeto aditivo `price` («a ladder's rungs in cents,
+        or where the live quote lives … the charged number always comes from
+        the price door») o en el price door (/price, /price-list). Aquí se
+        intenta el objeto `price` de forma tolerante (yourCostCents/listCents
+        directos o peldaños de escalera), y si no hay nada VERIFICABLE el
+        coste queda None («pendiente de verificar») — jamás 0.
+        """
         if not isinstance(item, dict):
             item = {}
         pid = str(item.get("id") or item.get("productId") or item.get("product_id") or "")
@@ -370,7 +439,7 @@ class HProxyClient:
         if allowed_q:
             min_q = min(min_q, min(allowed_q))
             max_q = max_q or max(allowed_q)
-        cost = cls._first_cents(item, ("yourCostCents", "costCents", "priceCents", "price_cents", "cost_cents"))
+        cost, list_cents = cls._cost_from_item(item)
         return ProviderProduct(
             product_id=pid,
             name=str(item.get("name") or item.get("title") or pid or "Producto"),
@@ -384,11 +453,62 @@ class HProxyClient:
             allowed_quantities=allowed_q,
             min_quantity=max(1, min_q),
             max_quantity=int(max_q) if max_q else None,
-            cost_cents=int(cost or 0),
+            cost_cents=cost,
+            list_cents=list_cents,
             currency="USD",
             cost_is_final_resale=False,
             raw=item,
         )
+
+    @classmethod
+    def _cost_from_item(cls, item: dict) -> tuple[int | None, int | None]:
+        """(yourCostCents, listCents) tolerantes del objeto `price`.
+
+        El formato exacto de `price` no está publicado en la spec (aditivo
+        2026-09-06): se aceptan yourCostCents/listCents directos y peldaños
+        de escalera (lista bajo rungs/tiers/ladder; objetos con
+        yourCostCents o unitCostCents). Fuente alternativa tolerada: campos
+        planos heredados (compatibilidad con respuestas ya sincronizadas).
+        Cualquier valor nulo, ausente o no numérico → None (pendiente): un
+        coste desconocido NO se interpreta como $0.00.
+        """
+        price = item.get("price")
+        candidates: list[object] = []
+        if isinstance(price, dict):
+            candidates.append(price)
+            for key in ("rungs", "tiers", "ladder"):
+                for rung in price.get(key) or []:
+                    if isinstance(rung, dict):
+                        candidates.append(rung)
+        elif isinstance(price, list):
+            candidates.extend(r for r in price if isinstance(r, dict))
+        # Compatibilidad: campos planos heredados (si algún entorno los trae).
+        candidates.append(item)
+
+        def first_cents(keys: tuple[str, ...]) -> int | None:
+            for cand in candidates:
+                if isinstance(cand, dict):
+                    got = cls._cents_or_none(cand.get(keys[0]))
+                    if got is None and len(keys) > 1:
+                        got = cls._cents_or_none(cand.get(keys[1]))
+                    if got is not None:
+                        return got
+            return None
+
+        return (
+            first_cents(("yourCostCents", "costCents")),
+            first_cents(("listCents", "priceCents")),
+        )
+
+    @staticmethod
+    def _cents_or_none(v: object) -> int | None:
+        """Céntimos como int o None si es nulo/ausente/no numérico."""
+        if isinstance(v, bool) or v is None:
+            return None
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return None
 
     @classmethod
     def _parse_order(cls, data: Any) -> ProviderOrderResult:
