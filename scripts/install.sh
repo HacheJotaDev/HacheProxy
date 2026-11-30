@@ -29,6 +29,36 @@ log()  { echo ">> $*"; }
 warn() { echo "!! $*" >&2; }
 die()  { echo "XX $*" >&2; exit 1; }
 
+# ---- Configuración local reutilizable (v1.0.1: no re-teclear preferencias) ----
+# Archivo config.local (gitignored, chmod 600) con pares KEY=VALUE:
+#   APP_ENV, ADMIN_IDS, SUPPORT_USERNAME, PUBLIC_BASE_URL, MARKUP_PERCENT
+# Los SECRETOS (tokens/claves) NO van aquí: siguen en .env, que el instalador conserva.
+LOCAL_CFG="$APP_DIR/config.local"
+LOCAL_APP_ENV=""; LOCAL_ADMIN_IDS=""; LOCAL_SUPPORT_USERNAME=""; LOCAL_PUBLIC_BASE_URL=""; LOCAL_MARKUP_PERCENT=""
+if [ -f "$LOCAL_CFG" ]; then
+    # shellcheck disable=SC1090
+    . "$LOCAL_CFG"
+    LOCAL_APP_ENV="${APP_ENV:-}"; LOCAL_ADMIN_IDS="${ADMIN_IDS:-}"; LOCAL_SUPPORT_USERNAME="${SUPPORT_USERNAME:-}"
+    LOCAL_PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-}"; LOCAL_MARKUP_PERCENT="${MARKUP_PERCENT:-}"
+    unset APP_ENV ADMIN_IDS SUPPORT_USERNAME PUBLIC_BASE_URL MARKUP_PERCENT
+    chmod 600 "$LOCAL_CFG" 2>/dev/null || true
+    log "Preferencias locales cargadas desde config.local (archivo privado, no se publica)."
+fi
+
+# Toma el valor de config.local si existe y es válido; si no, pregunta (con default)
+use_local_or_prompt() { # $1=variable-destino $2=valor-local $3=validador $4=etiqueta $5=prompt $6=error $7=default $8=req(yes/no)
+    local dest="$1" val="$2" validator="$3" label="$4" msg="$5" err="$6" def="${7:-}" req="${8:-yes}"
+    if [ -n "$val" ]; then
+        if [ -z "$validator" ] || "$validator" "$val"; then
+            printf -v "$dest" '%s' "$val"
+            log "$label tomado de config.local."
+            return 0
+        fi
+        warn "$label de config.local es inválido; se pregunta de nuevo."
+    fi
+    printf -v "$dest" '%s' "$(prompt_visible "$msg" "$req" "${validator:-}" "$err" "$def")"
+}
+
 # ---------- Utilidades ----------
 
 # Enmaresta un secreto para el resumen (nunca lo muestra completo)
@@ -210,12 +240,29 @@ if [ "$need_docker" -eq 1 ]; then
     $SUDO apt-get update -y -qq
     $SUDO apt-get install -y -qq ca-certificates curl gnupg
     $SUDO install -m 0755 -d /etc/apt/keyrings
-    curl -fsSL https://download.docker.com/linux/ubuntu/gpg | $SUDO gpg --dearmor --yes -o /etc/apt/keyrings/docker.gpg
-    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME:-noble} stable" \
-        | $SUDO tee /etc/apt/sources.list.d/docker.list > /dev/null
+    # BUG-002 (v1.0.1): clave GPG según doc oficial de Docker — formato .asc con
+    # chmod a+r (inmune al umask 077 del instalador, que dejaba docker.gpg con 600
+    # y gpgv de apt no podía leerla → NO_PUBKEY). Se elimina cualquier rest���os
+    # de intentos previos (.gpg) sin debilitar la verificación criptográfica.
+    $SUDO rm -f /etc/apt/keyrings/docker.gpg /etc/apt/keyrings/docker.asc
+    TMP_KEY="$(mktemp)"
+    curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o "$TMP_KEY" \
+        || die "No se pudo descargar la clave GPG oficial de Docker."
+    $SUDO install -m 0644 "$TMP_KEY" /etc/apt/keyrings/docker.asc
+    rm -f "$TMP_KEY"
+    # Repositorio oficial en formato deb822 (.sources) con Signed-By explícito:
+    # la verificación de firmas apt queda SIEMPRE activa.
+    $SUDO tee /etc/apt/sources.list.d/docker.sources > /dev/null <<EOF
+Types: deb
+URIs: https://download.docker.com/linux/ubuntu
+Suites: $(. /etc/os-release && echo "\${UBUNTU_CODENAME:-\$VERSION_CODENAME}")
+Components: stable
+Architectures: $(dpkg --print-architecture)
+Signed-By: /etc/apt/keyrings/docker.asc
+EOF
     if ! $SUDO apt-get update -y -qq; then
-        warn "El repositorio oficial aún no tiene listas para ${VERSION_CODENAME:-?}; uso docker.io de Ubuntu."
-        $SUDO rm -f /etc/apt/sources.list.d/docker.list
+        warn "El repositorio oficial aún no tiene listas para el codename de esta Ubuntu; uso docker.io de Ubuntu."
+        $SUDO rm -f /etc/apt/sources.list.d/docker.sources /etc/apt/sources.list.d/docker.list
         $SUDO apt-get update -y -qq
         $SUDO apt-get install -y -qq docker.io docker-compose-v2 || $SUDO apt-get install -y -qq docker.io docker-compose-plugin
     else
@@ -250,7 +297,8 @@ if [ "${CONFIGURE:-0}" -eq 1 ]; then
     echo "=== Configuración de HJ Proxy Store ==="
     echo "(los secretos no se muestran al escribirlos; nada se imprime en pantalla)"
     echo
-    APP_ENV="$(prompt_visible "Entorno [development=pruebas / production= HTTPS+reglas estrictas]" yes "" "" "development")"
+    use_local_or_prompt APP_ENV "$LOCAL_APP_ENV" "" "APP_ENV" \
+        "Entorno [development=pruebas / production= HTTPS+reglas estrictas]" "" "development" "yes"
     if [ "$APP_ENV" != "development" ] && [ "$APP_ENV" != "production" ] && [ "$APP_ENV" != "staging" ]; then die "APP_ENV inválido"; fi
 
     while :; do
@@ -258,7 +306,9 @@ if [ "${CONFIGURE:-0}" -eq 1 ]; then
         [ -n "$BOT_TOKEN" ] && break
     done
 
-    ADMIN_IDS="$(prompt_visible "ADMIN_IDS (tu ID numérico de Telegram; varios separados por coma)" yes is_admin_ids "Solo dígitos separados por coma (ej. 111222333,444555666)")"
+    use_local_or_prompt ADMIN_IDS "$LOCAL_ADMIN_IDS" is_admin_ids "ADMIN_IDS" \
+        "ADMIN_IDS (tu ID numérico de Telegram; varios separados por coma)" \
+        "Solo dígitos separados por coma (ej. 111222333,444555666)" "" "yes"
 
     echo
     echo "-- Base de datos PostgreSQL --"
@@ -294,9 +344,22 @@ if [ "${CONFIGURE:-0}" -eq 1 ]; then
     echo "-- URLs y contacto --"
     _url_validator="is_any_url"
     if [ "$APP_ENV" = "production" ]; then _url_validator="is_https_url"; fi
-    PUBLIC_BASE_URL="$(prompt_visible "PUBLIC_BASE_URL (https://tu-dominio.com; Enter si aún no tienes dominio → IPN por conciliación)" no "$_url_validator" "URL inválida (https:// obligatorio en producción).")"
-    SUPPORT_USERNAME="$(prompt_visible "Usuario de Telegram de soporte (sin @; opcional)" no "" "" "")"
-    MARKUP_PERCENT="$(prompt_visible "MARKUP_PERCENT: recargo sobre el costo del proveedor (ej. 100 → precio = costo × 2)" yes is_markup "Número entre 0 y 1000" "100")"
+    if [ -n "$LOCAL_PUBLIC_BASE_URL" ]; then
+        if { [ "$APP_ENV" = "production" ] && is_https_url "$LOCAL_PUBLIC_BASE_URL"; } || { [ "$APP_ENV" != "production" ] && is_any_url "$LOCAL_PUBLIC_BASE_URL"; }; then
+            PUBLIC_BASE_URL="$LOCAL_PUBLIC_BASE_URL"
+            log "PUBLIC_BASE_URL tomado de config.local."
+        else
+            warn "PUBLIC_BASE_URL de config.local no válido para APP_ENV=$APP_ENV; se pregunta."
+            PUBLIC_BASE_URL="$(prompt_visible "PUBLIC_BASE_URL (https://tu-dominio.com; Enter si aún no tienes dominio → IPN por conciliación)" no "$_url_validator" "URL inválida (https:// obligatorio en producción).")"
+        fi
+    else
+        PUBLIC_BASE_URL="$(prompt_visible "PUBLIC_BASE_URL (https://tu-dominio.com; Enter si aún no tienes dominio → IPN por conciliación)" no "$_url_validator" "URL inválida (https:// obligatorio en producción).")"
+    fi
+    use_local_or_prompt SUPPORT_USERNAME "$LOCAL_SUPPORT_USERNAME" "" "SUPPORT_USERNAME" \
+        "Usuario de Telegram de soporte (sin @; opcional)" "" "" "no"
+    use_local_or_prompt MARKUP_PERCENT "$LOCAL_MARKUP_PERCENT" is_markup "MARKUP_PERCENT" \
+        "MARKUP_PERCENT: recargo sobre el costo del proveedor (ej. 100 → precio = costo × 2)" \
+        "Número entre 0 y 1000" "100" "yes"
 
     echo
     echo "-- Seguridad de operaciones --"

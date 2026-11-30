@@ -1,6 +1,6 @@
 [project]
 name = "hj-proxy-store"
-version = "1.0.0"
+version = "1.0.1"
 description = "Bot profesional de Telegram para la comercialización legítima de proxies (modelo de reventa bajo demanda) — proveedor HProxy, pagos NOWPayments."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -12,6 +12,9 @@ asyncio_mode = "auto"
 testpaths = ["tests"]
 addopts = "-q"
 filterwarnings = ["ignore::DeprecationWarning"]
+markers = [
+    "integration: pruebas de integración (incluye PostgreSQL real con TEST_POSTGRES_URL)",
+]
 
 [tool.coverage.run]
 source = ["app"]

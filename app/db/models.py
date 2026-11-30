@@ -28,6 +28,8 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    false as sa_false,
+    true as sa_true,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -107,13 +109,13 @@ class Product(Base):
     cost_cents: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     cost_currency: Mapped[str] = mapped_column(String(8), default="USD")
     # Guardia anti doble recargo: si el proveedor ya da precio final de reventa, no se recarga.
-    cost_is_final_resale: Mapped[bool] = mapped_column(Boolean, default=False)
+    cost_is_final_resale: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
     min_quantity: Mapped[int] = mapped_column(Integer, default=1)
     max_quantity: Mapped[int | None] = mapped_column(Integer)
     step_quantity: Mapped[int] = mapped_column(Integer, default=1)
-    available: Mapped[bool] = mapped_column(Boolean, default=True)
+    available: Mapped[bool] = mapped_column(Boolean, default=True, server_default=sa_true())
     # Un producto solo se vende si el admin lo habilita explícitamente.
-    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
     markup_override_percent: Mapped[Decimal | None] = mapped_column(Numeric(7, 2))
     min_price_cents: Mapped[int | None] = mapped_column(Integer)
     meta: Mapped[dict] = mapped_column(JSONType(), default=dict)
@@ -135,7 +137,7 @@ class PricingRule(Base):
     markup_percent: Mapped[Decimal | None] = mapped_column(Numeric(7, 2))
     min_price_cents: Mapped[int | None] = mapped_column(Integer)
     include_fees: Mapped[bool | None] = mapped_column(Boolean)
-    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=sa_true())
     updated_by: Mapped[int | None] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=_ts())
     updated_at: Mapped[datetime] = mapped_column(
@@ -201,7 +203,7 @@ class Payment(Base):
     actually_paid: Mapped[Decimal | None] = mapped_column(Numeric(20, 8))
     pay_amount: Mapped[Decimal | None] = mapped_column(Numeric(20, 8))
     received_usd_cents: Mapped[int | None] = mapped_column(Integer)
-    is_final: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_final: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     raw_payload: Mapped[dict | None] = mapped_column(JSONType())
@@ -260,7 +262,7 @@ class WebhookEvent(Base):
     event_type: Mapped[str | None] = mapped_column(String(32))
     external_id: Mapped[str | None] = mapped_column(String(64))
     dedup_key: Mapped[str] = mapped_column(String(64), nullable=False)
-    signature_valid: Mapped[bool] = mapped_column(Boolean, default=False)
+    signature_valid: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
     payload: Mapped[dict] = mapped_column(JSONType(), default=dict)
     status: Mapped[str] = mapped_column(String(16), default="received")  # received|processed|ignored|failed
     error: Mapped[str | None] = mapped_column(Text)

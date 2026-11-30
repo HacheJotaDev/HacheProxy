@@ -73,3 +73,56 @@ temporal por prueba con proveedores **mock** (sin dinero real, sin llamadas exte
 8. Comparación de fechas naive/aware en el catálogo → normalización de tz.
 9. `ProviderTransaction.description` faltante en modelo y migración → añadido.
 10. Mock sin límite de $5,000 por movimiento de crédito → validación añadida (paridad).
+
+---
+
+## Validación sobre PostgreSQL 16 real (v1.0.1 — BUG-001)
+
+### Por qué las 50 pruebas anteriores no detectaron la incompatibilidad
+
+Causa doble, documentada para evitar recurrencia:
+
+1. **Motor distinto**: la suite estándar corre sobre SQLite (`sqlite+aiosqlite`), que acepta
+   `DEFAULT 1` en columnas `BOOLEAN` por su tipado dinámico. PostgreSQL aplica tipado estricto
+   y rechaza un entero como default de booleano (`DatatypeMismatchError`, SQLSTATE 42804).
+2. **Las pruebas no ejecutaban Alembic**: `tests/conftest.py` crea el esquema con
+   `Base.metadata.create_all` desde los modelos, que eran correctos. La migración 0001
+   defectuosa nunca se ejecutó en pruebas; solo falló en la VPS real (Dockerfile:
+   `alembic upgrade head` previo al arranque).
+
+### Reproducción (entorno aislado, PostgreSQL 16.16 real)
+
+- Migración original v1.0.0 sobre BD vacía `hj_repro`:
+  `sqlalchemy.exc.ProgrammingError: column "cost_is_final_resale" is of type boolean but
+  default expression is of type integer` — el mismo error de la VPS.
+- Rollback transaccional verificado tras el fallo: 0 tablas y sin `alembic_version`
+  (PostgreSQL DDL transaccional) → la recuperación de una instalación afectada es limpia.
+
+### Corrección y validación (v1.0.1)
+
+- Defaults corregidos con `sa.true()`/`sa.false()` en las 6 columnas booleanas de la
+  migración (products×3, pricing_rules.enabled, payments.is_final,
+  webhook_events.signature_valid) y `server_default` equivalente añadido a los modelos.
+- `alembic upgrade head` sobre `hj_repro` (la BD donde falló): OK, `alembic_version=0001`.
+- Auditoría `information_schema.columns` (`data_type='boolean'`): 7 columnas, defaults solo
+  `true`/`false`/`NULL`; **0 defaults enteros**.
+- Round-trip `downgrade base` → `upgrade head`: OK.
+- Smoke ORM sobre PG: sincronización de catálogo, usuario, ledger (INTEGER céntimos),
+  webhook con payload JSONB, defaults booleanos aplicados en INSERT explícito.
+- Arranque completo (secuencia del contenedor: `alembic upgrade head` + `python -m app.main`,
+  `APP_ENV=production`): `{"status":"ok","version":"1.0.1","app_env":"production",
+  "hproxy_mode":"mock","np_sandbox":true}`.
+- Guarda de regresión permanente: `tests/integration/test_postgres_migrations.py`
+  (se ejecuta con `TEST_POSTGRES_URL`; omitida en la suite SQLite) + orquestador
+  `scripts/validate-pg.sh` (`--docker` con postgres:16-alpine, `--host`).
+- Suite estándar tras la corrección: **50 passed, 1 skipped** (la prueba PG sin servidor).
+
+### Auditoría de otros riesgos SQLite→PostgreSQL (sin hallazgos)
+
+- SQL crudo: solo `SELECT 1` (portable). Sin `strftime`, `PRAGMA`, operadores JSON
+  (`->>`, `json_extract`), ni `ILIKE` en SQL literal.
+- Sin `ON CONFLICT`/upserts de dialecto; SQLAlchemy compila todos los statements.
+- `server_default="0"/"1"` restantes corresponden a columnas INTEGER (correctos en PG).
+- JSON portátil verificado: `JSONType()` usa variante `JSONB` en PostgreSQL (modelos y
+  migración idénticos).
+- Money en INTEGER céntimos y `Numeric(20,8)` — sin cambios; sin floats en DDL.

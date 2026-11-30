@@ -1,8 +1,11 @@
-"""Esquema inicial de HJ Proxy Store v1.0.0
+"""Esquema inicial de HJ Proxy Store v1.0.1
 
 12 tablas: users, products, pricing_rules, orders, payments,
 provider_transactions, financial_ledger, webhook_events, admin_settings,
 audit_logs, support_tickets, abuse_reports.
+
+v1.0.1: defaults booleanos con sa.true()/sa.false() (PostgreSQL rechaza
+`DEFAULT 1` en columnas BOOLEAN; SQLite los aceptaba por tipado dinámico).
 
 Revision ID: 0001
 Revises:
@@ -57,12 +60,12 @@ def upgrade() -> None:
         sa.Column("unit", sa.String(16), nullable=False, server_default="GB"),
         sa.Column("cost_cents", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("cost_currency", sa.String(8), nullable=False, server_default="USD"),
-        sa.Column("cost_is_final_resale", sa.Boolean(), nullable=False, server_default=sa.text("1")),
+        sa.Column("cost_is_final_resale", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("min_quantity", sa.Integer(), nullable=False, server_default="1"),
         sa.Column("max_quantity", sa.Integer()),
         sa.Column("step_quantity", sa.Integer(), nullable=False, server_default="1"),
-        sa.Column("available", sa.Boolean(), nullable=False, server_default=sa.text("1")),
-        sa.Column("enabled", sa.Boolean(), nullable=False, server_default=sa.text("0")),
+        sa.Column("available", sa.Boolean(), nullable=False, server_default=sa.true()),
+        sa.Column("enabled", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("markup_override_percent", sa.Numeric(7, 2)),
         sa.Column("min_price_cents", sa.Integer()),
         sa.Column("meta", JSONT()),
@@ -82,7 +85,7 @@ def upgrade() -> None:
         sa.Column("markup_percent", sa.Numeric(7, 2)),
         sa.Column("min_price_cents", sa.Integer()),
         sa.Column("include_fees", sa.Boolean()),
-        sa.Column("enabled", sa.Boolean(), nullable=False, server_default=sa.text("1")),
+        sa.Column("enabled", sa.Boolean(), nullable=False, server_default=sa.true()),
         sa.Column("updated_by", sa.BigInteger()),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now()),
         sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now()),
@@ -142,7 +145,7 @@ def upgrade() -> None:
         sa.Column("actually_paid", sa.Numeric(20, 8)),
         sa.Column("pay_amount", sa.Numeric(20, 8)),
         sa.Column("received_usd_cents", sa.Integer()),
-        sa.Column("is_final", sa.Boolean(), nullable=False, server_default=sa.text("0")),
+        sa.Column("is_final", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("paid_at", sa.DateTime(timezone=True)),
         sa.Column("expires_at", sa.DateTime(timezone=True)),
         sa.Column("raw_payload", JSONT()),
@@ -194,7 +197,7 @@ def upgrade() -> None:
         sa.Column("event_type", sa.String(32)),
         sa.Column("external_id", sa.String(64)),
         sa.Column("dedup_key", sa.String(64), nullable=False),
-        sa.Column("signature_valid", sa.Boolean(), nullable=False, server_default=sa.text("0")),
+        sa.Column("signature_valid", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("payload", JSONT()),
         sa.Column("status", sa.String(16), nullable=False, server_default="received"),
         sa.Column("error", sa.Text()),

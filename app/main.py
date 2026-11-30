@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import signal
 
+from app import __version__
 from app.api.main import build_api
 from app.config import get_settings
 from app.db.engine import ensure_schema, make_engine, make_sessionmaker
@@ -63,7 +64,7 @@ async def main() -> None:
     settings = get_settings()
     setup_logging(settings.log_level)
     logger = get_logger("app.main")
-    logger.info("HJ Proxy Store v1.0.0 arrancando (env=%s)", settings.app_env)
+    logger.info("HJ Proxy Store v%s arrancando (env=%s)", __version__, settings.app_env)
     for problem in settings.validate_runtime():
         logger.warning("Configuración: %s", problem)
 

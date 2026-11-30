@@ -225,3 +225,95 @@ pytest
 
 Ver `docs/recuperacion-errores.md`: reinicio con pedidos pendientes, resultados inciertos de
 aprovisionamiento, conciliación de pagos y restauración de backups.
+
+---
+
+## 9. Recuperación de una instalación v1.0.0 afectada por BUG-001/BUG-002 (v1.0.1)
+
+Si tu VPS ya tiene Docker (incluso vía fallback `docker.io`), PostgreSQL, contenedores,
+volumen `pgdata` y `.env`, NO reinstales: solo actualiza el código y reconstruye.
+
+### Paso 1 — Crear config.local (opcional; evita re-teclear tus preferencias)
+
+```bash
+cd /opt/hj-proxy-store
+cat > config.local <<'EOF'
+APP_ENV=development
+ADMIN_IDS=TU_ID_DE_TELEGRAM
+SUPPORT_USERNAME=TU_USUARIO_DE_SOPORTE
+PUBLIC_BASE_URL=
+MARKUP_PERCENT=100
+EOF
+chmod 600 config.local
+```
+
+`config.local` está en `.gitignore` (no se publica) y `scripts/install.sh` lo usa
+automáticamente en cada instalación o reconfiguración. Los SECRETOS no van aquí: siguen en
+`.env`, que el instalador conserva (y si reconfiguras, guarda antes copia `.env.bak-*`).
+
+### Paso 2 — Actualizar código y reconstruir (preserva .env y datos)
+
+```bash
+cd /opt/hj-proxy-store
+git pull
+bash scripts/update.sh       # pull ya hecho → build + alembic upgrade head (corregida) + up -d + health
+curl http://127.0.0.1:8000/health
+```
+
+Qué preserva y qué no:
+
+| Elemento | ¿Se conserva? | Nota |
+| --- | --- | --- |
+| `.env` (secretos, ADMIN_IDS, LIVE_ORDERS_ENABLED=false) | ✅ | `update.sh` no lo toca |
+| Volumen `pgdata` (todos los datos) | ✅ | los contenedores se recrean, el volumen no |
+| Contraseñas/claves generadas | ✅ | sin regeneración |
+| Esquema BD | ✅ | la migración 0001 corregida se aplica limpiamente: el fallo de v1.0.0 hizo rollback transaccional total (0 tablas, sin `alembic_version`), así que `upgrade head` crea el esquema completo sin conflictos |
+
+Si `update.sh` reportara `git pull` conflictivo por cambios locales (p. ej. editaste
+`.env.example`), guarda tus cambios: `git stash && git pull && git stash pop`.
+
+### Paso 3 — (Opcional) Cambiar del fallback docker.io al repositorio oficial de Docker
+
+Tu VPS quedó con `docker.io` de Ubuntu, que funciona correctamente. Si prefieres el
+repositorio oficial (Docker CE + Compose plugin oficial), con la clave GPG bien instalada:
+
+```bash
+sudo rm -f /etc/apt/keyrings/docker.gpg /etc/apt/keyrings/docker.asc
+sudo install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /tmp/docker.asc
+sudo install -m 0644 /tmp/docker.asc /etc/apt/keyrings/docker.asc && rm -f /tmp/docker.asc
+sudo tee /etc/apt/sources.list.d/docker.sources > /dev/null <<EOF
+Types: deb
+URIs: https://download.docker.com/linux/ubuntu
+Suites: $(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")
+Components: stable
+Architectures: $(dpkg --print-architecture)
+Signed-By: /etc/apt/keyrings/docker.asc
+EOF
+sudo apt-get update && sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+sudo systemctl enable --now docker
+```
+
+Causa técnica de BUG-002 (v1.0.0): el instalador ejecuta `umask 077` y creaba
+`docker.gpg` con permisos 600 → el usuario de sandbox de apt (`_apt`/gpgv) no podía leer la
+clave → `NO_PUBKEY 7EA0A9C3F273FCD8` (esa subclave SÍ está en la clave oficial; era solo
+ilegible). La corrección instala `docker.asc` con `install -m 0644` (inmune al umask) y
+**no desactiva la verificación de firmas** en ningún caso.
+
+### Paso 4 — Verificar el arreglo sobre PostgreSQL real
+
+```bash
+bash scripts/validate-pg.sh --docker   # levanta postgres:16-alpine efímero, corre migraciones y health
+```
+
+Espera: `VALIDACIÓN POSTGRESQL COMPLETADA (migraciones + esquema + arranque + health)`.
+El contenedor de validación se elimina solo; no toca tu volumen `pgdata`.
+
+## 10. Comprobaciones finales tras actualizar
+
+```bash
+docker compose ps
+docker compose exec app python -c "from app import __version__; print(__version__)"   # 1.0.1
+curl http://127.0.0.1:8000/health          # "version":"1.0.1"
+grep '^LIVE_ORDERS_ENABLED=' .env          # false
+```

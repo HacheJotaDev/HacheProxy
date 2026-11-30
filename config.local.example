@@ -1,0 +1,30 @@
+# ============================================================
+# HJ Proxy Store — preferencias locales reutilizables (v1.0.1)
+# ============================================================
+# Copia este archivo como `config.local` y pon TUS valores reales:
+#     cp config.local.example config.local
+#
+# `scripts/install.sh` los usa automáticamente en cada instalación o
+# reconfiguración (--gen-env-only): no vuelves a teclear estos datos.
+#
+# SEGURIDAD:
+# - `config.local` está en .gitignore: NUNCA se publica en el repositorio.
+# - El instalador le fuerza permisos 600.
+# - Aquí SOLO van preferencias no secretas. Los secretos (BOT_TOKEN,
+#   claves de API) viven en .env, que el instalador conserva y nunca
+#   sobrescribe sin backup explícito.
+
+# Entorno: development | staging | production
+APP_ENV=development
+
+# Tu ID numérico de Telegram (o varios, separados por coma)
+ADMIN_IDS=123456789
+
+# Usuario de Telegram de soporte (sin @)
+SUPPORT_USERNAME=miusuario
+
+# URL pública con HTTPS (déjalo vacío si aún no tienes dominio)
+PUBLIC_BASE_URL=
+
+# Recargo global sobre el costo del proveedor (100 → precio = costo × 2)
+MARKUP_PERCENT=100
