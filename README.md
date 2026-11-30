@@ -1,10 +1,10 @@
-# HJ Proxy Store — v1.0.1
+# HJ Proxy Store — v1.0.2
 
 Bot profesional de **Telegram** para la comercialización legítima de proxies mediante un
 modelo de **reventa bajo demanda** (estilo dropshipping), con proveedor **HProxy** y
 pagos en criptomonedas vía **NOWPayments**.
 
-- Versión: 1.0.1 (ver `VERSION`)
+- Versión: 1.0.2 (ver `VERSION`)
 - Plataforma: Telegram (aiogram 3.x) · API interna: FastAPI
 - Base de datos: PostgreSQL (SQLAlchemy async + Alembic)
 - Sistema objetivo: Ubuntu 24.04 LTS · funcionamiento 24/7 con Docker Compose

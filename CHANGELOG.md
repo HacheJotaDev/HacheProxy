@@ -2,6 +2,88 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.0.2] — 2026-11-30
+
+Corrección urgente del arranque de Telegram (v1.0.1 instalada en la VPS InterServer:
+API y PostgreSQL healthy, pero el bot no respondía a `/start` y no aparecía el log
+«Bot en modo long polling»).
+
+### Corregido
+- **BUG-003 — Causa raíz exacta: `NameError: name 'logger' is not defined` en
+  `run_bot()` (app/main.py:59)**. La función usaba `logger` en tres puntos
+  (aviso sin token, log de webhook y log de long polling), pero `logger` solo
+  existía como variable local de `main()`. Con `BOT_TOKEN` configurado la
+  ejecución llegaba a `logger.info("Bot en modo long polling")` → NameError →
+  la tarea "bot" moría. El fallo era **silencioso** porque `main()` lanzaba las
+  tareas con `asyncio.create_task()` y jamás observaba su resultado: la
+  referencia permanecía viva en la lista `tasks`, así que asyncio ni siquiera
+  llegaba a emitir "Task exception was never retrieved". La API seguía
+  respondiendo `/health` con `status=ok`.
+  - `app/main.py`: `logger` ahora es modular; `run_bot()` separado en
+    `build_bot()` (cableado verificable) + ciclo de vida; `get_me()` real con
+    timeout de 15 s antes de prometer polling; cierre de sesión aiogram en
+    `finally`.
+  - `app/bot/handlers/__init__.py`: `build_routers()` ahora es re-entrante
+    (desconecta routers antes de re-montar el árbol) — sin esto, cualquier
+    reinicio del bot habría chocado con `RuntimeError: Router is already
+    attached`.
+  - **NUEVO** `app/services/supervisor.py` — `TaskSupervisor`: supervisión de
+    tareas críticas. Registra toda excepción con traceback (redactando
+    secretos), publica el estado por componente para `/health`, reintenta
+    tareas resilientes (bot, reconciliador) con backoff exponencial
+    1→2→4→8→15→30→60 s y, si muere una tarea crítica no reiniciable (api),
+    activa la parada ordenada para que Docker reinicie el contenedor entero.
+  - `app/services/scheduler.py`: el reconciliador publica estado `running`
+    tras su primer ciclo OK.
+- **BUG-004 — `/health` por componente**: antes solo verificaba `SELECT 1`.
+  Ahora informa `components: {api, database, telegram, reconciler}` con estados
+  `ok/disabled/starting/running/restarting/failed` + `*_last_error` redactado.
+  Si Telegram está configurado pero caído, el estado global pasa a `degraded`
+  (HTTP 200: reiniciar el contenedor no arregla el bot y rompería la API/IPN);
+  solo un fallo de PostgreSQL responde 503 (Docker lo marca unhealthy).
+  Nunca se reporta operativo lo que no se puede verificar (`unknown` = fallo).
+- **BUG-005 — Falso fallo de actualización**: `scripts/update.sh` hacía un
+  `sleep 5` con un único intento de health check (reportaba fallo mientras el
+  contenedor seguía iniciándose). Ahora reintenta hasta 120 s a intervalos de
+  5 s, distingue "iniciándose…" de "fallo definitivo", detecta temprano
+  contenedores en bucle de reinicio, interpreta el `/health` por componente y
+  sale con código diferenciado (0 = ok, 2 = servicio arriba pero degradado,
+  1 = fallo definitivo con logs). No toca `.env`, claves ni volúmenes.
+- `app/logging_setup.py`: la redacción de secretos además de los prefijos
+  conocidos (`hpx_`, `github_pat_`, `x-access-token:`) cubre cualquier token de
+  bot de Telegram por su forma `\d+:<secreto>`; nuevo helper `redact_text()`
+  reutilizado por `/health` y por los errores de tareas.
+
+### Añadido
+- `app/services/container.py`: `component_state` (estado por componente),
+  `bot` y `dp` como campos del contenedor.
+- Pruebas nuevas (77 en total, todas verdes):
+  - `tests/unit/test_supervisor.py` — excepciones de tareas simuladas:
+    reintento con backoff, parada ante fallo crítico, estados, redacción.
+  - `tests/unit/test_health_components.py` — health ante bot caído/reiniciando,
+    reconciliador caído, DB caída (503), estados desconocidos y sin fuga de
+    tokens en la respuesta.
+  - `tests/unit/test_admin_access.py` — control de acceso administrativo
+    (por ADMIN_IDS y por rol).
+  - `tests/integration/test_bot_lifecycle.py` — inicialización de Telegram con
+    **cliente simulado** (BaseSession propio con conversión idéntica a
+    `check_response`), registro de routers y middlewares, `/start` con
+    actualización simulada (responde menú y crea admin), modo webhook, bot
+    deshabilitado y fallo de `get_me` supervisado con reintento.
+
+### Validación
+- Suite completa: 77 passed, 1 skipped (el de PG requiere `TEST_POSTGRES_URL`).
+- **PostgreSQL 16 real** (binarios 16.19, TCP aislado): migraciones Alembic
+  desde BD vacía + arranque de la app en `APP_ENV=production` + `/health` por
+  componentes (`{"status":"ok","components":{"api":"ok","database":"ok",
+  "telegram":"disabled","reconciler":"running"}}`, versión 1.0.2).
+- Sin compras ni pagos reales: HProxy y NOWPayments en modo mock;
+  `LIVE_ORDERS_ENABLED=false` intacto.
+
+### Seguridad
+- No se modifican secretos ni credenciales: `.env`, `config.local`, claves de
+  cifrado y volumen PostgreSQL se conservan íntegros en la actualización.
+
 ## [1.0.1] — 2026-11-30
 
 Corrección urgente de la primera instalación real (VPS InterServer, Ubuntu 26.04.1 LTS,

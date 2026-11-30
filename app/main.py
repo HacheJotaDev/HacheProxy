@@ -4,6 +4,13 @@
 - Clientes en modo mock cuando falten claves API (documentado; no es una
   integración real funcionando).
 - Un solo proceso y un solo motor de DB: consumo mínimo para VPS de 1-2 GB.
+
+v1.0.2 (BUG-003): las tres tareas de larga duración (api, reconciler, bot)
+pasan por TaskSupervisor. En v1.0.0/1.0.1 una excepción dentro de run_bot()
+( allí había un NameError: `logger` no estaba definido en ese ámbito) mataba
+Telegram en silencio mientras la API seguía saludable. Ahora toda excepción se
+registra con traceback, el estado por componente llega a /health y el bot se
+reinicia con backoff exponencial.
 """
 
 from __future__ import annotations
@@ -21,13 +28,24 @@ from app.services.crypto import SecretBox
 from app.services.notifier import NullNotifier, TelegramNotifier
 from app.services.scheduler import Reconciler
 from app.services.settings_service import SettingsService
+from app.services.supervisor import TaskSupervisor, set_component
+
+logger = get_logger("app.main")
+
+# Timeout de las primeras llamadas reales a la API de Telegram (get_me,
+# set_webhook): evita que un contenedor sin salida a api.telegram.org quede
+# eternamente "starting" sin que nadie se entere.
+TG_BOOT_TIMEOUT = 15
 
 
-async def run_bot(container: AppContainer) -> None:
+def build_bot(container: AppContainer):
+    """Construye Bot + Dispatcher con middlewares y routers registrados.
+
+    Separado de run_bot() para poder verificar el cableado en pruebas sin
+    necesidad de red. Puede lanzar ImportError/TokenValidationError/etc.;
+    el supervisor los registra y reintenta.
+    """
     settings = container.settings
-    if not settings.bot_token:
-        logger.warning("BOT_TOKEN vacío: el bot de Telegram queda deshabilitado (solo API)")
-        return
     from aiogram import Bot, Dispatcher
     from aiogram.client.default import DefaultBotProperties
     from aiogram.enums import ParseMode
@@ -42,28 +60,56 @@ async def run_bot(container: AppContainer) -> None:
     dp.update.middleware(UserContextMiddleware())
     dp.update.outer_middleware(RateLimitMiddleware(settings.rate_limit_per_minute))
     dp.include_router(build_routers())
+    return bot, dp
 
-    if settings.bot_webhook_enabled and settings.telegram_webhook_url:
-        await bot.set_webhook(
-            settings.telegram_webhook_url,
-            secret_token=settings.bot_webhook_secret or None,
-            drop_pending_updates=True,
-        )
-        container.bot = bot
-        container.dp = dp
-        logger.info("Bot en modo webhook: %s", settings.telegram_webhook_url)
-        while not container.stop_event.is_set():
-            await asyncio.sleep(1)
-        await bot.delete_webhook()
-    else:
-        logger.info("Bot en modo long polling")
-        await dp.start_polling(bot, handle_signals=False)
+
+async def run_bot(container: AppContainer) -> None:
+    """Ciclo de vida del bot (tarea supervisada; cualquier excepción se reintenta)."""
+    settings = container.settings
+    if not settings.bot_token:
+        logger.warning("BOT_TOKEN vacío: el bot de Telegram queda deshabilitado (solo API)")
+        set_component(container, "bot", "disabled")
+        return
+
+    set_component(container, "bot", "starting")
+    bot, dp = build_bot(container)
+    container.bot = bot
+    container.dp = dp
+
+    try:
+        if settings.bot_webhook_enabled and settings.telegram_webhook_url:
+            await asyncio.wait_for(
+                bot.set_webhook(
+                    settings.telegram_webhook_url,
+                    secret_token=settings.bot_webhook_secret or None,
+                    drop_pending_updates=True,
+                ),
+                timeout=TG_BOOT_TIMEOUT,
+            )
+            set_component(container, "bot", "running")
+            logger.info("Bot en modo webhook: %s", settings.telegram_webhook_url)
+            while not container.stop_event.is_set():
+                await asyncio.sleep(1)
+            await bot.delete_webhook()
+        else:
+            # Verificación REAL contra Telegram antes de prometer polling: un
+            # fallo aquí (token inválido, sin salida a Internet) se registra y
+            # el supervisor reintenta con backoff en lugar de morir en silencio.
+            me = await asyncio.wait_for(bot.get_me(), timeout=TG_BOOT_TIMEOUT)
+            set_component(container, "bot", "running")
+            logger.info("Bot autenticado como @%s (id=%s)", me.username, me.id)
+            logger.info("Bot en modo long polling")
+            await dp.start_polling(bot, handle_signals=False)
+    finally:
+        # start_polling cierra la sesión por defecto, pero si fallamos antes
+        # (get_me/set_webhook) o nos cancelan a mitad de petición, la cerramos
+        # aquí. AiohttpSession.close() es idempotente.
+        await bot.session.close()
 
 
 async def main() -> None:
     settings = get_settings()
     setup_logging(settings.log_level)
-    logger = get_logger("app.main")
     logger.info("HJ Proxy Store v%s arrancando (env=%s)", __version__, settings.app_env)
     for problem in settings.validate_runtime():
         logger.warning("Configuración: %s", problem)
@@ -129,17 +175,21 @@ async def main() -> None:
         except NotImplementedError:  # pragma: no cover (Windows dev)
             pass
 
-    tasks = [
-        asyncio.create_task(server.serve(), name="api"),
-        asyncio.create_task(reconciler.run_forever(), name="reconciler"),
-        asyncio.create_task(run_bot(container), name="bot"),
-    ]
+    async def api_runner():
+        # uvicorn.serve() solo retorna si lo cancelan o si uvicorn decide
+        # terminar por su cuenta; en ese último caso cerramos todo el proceso.
+        await server.serve()
+        container.stop_event.set()
+
+    supervisor = TaskSupervisor(container, container.stop_event)
+    supervisor.spawn("api", api_runner)                      # crítico: sin reintento
+    supervisor.spawn("reconciler", reconciler.run_forever, restart=True)
+    supervisor.spawn("bot", lambda: run_bot(container), restart=True)
+
     await container.stop_event.wait()
     logger.info("Señal de parada recibida; cerrando…")
     reconciler.stop()
-    for task in tasks:
-        task.cancel()
-    await asyncio.gather(*tasks, return_exceptions=True)
+    await supervisor.shutdown()
     await engine.dispose()
     logger.info("Cierre completado")
 

@@ -51,6 +51,13 @@ class AppContainer:
     secret_box: SecretBox = field(default_factory=lambda: SecretBox(None))
     started_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     reconcile_task: asyncio.Task | None = None
+    # Bot de Telegram y dispatcher (asignados por run_bot; usado por el webhook)
+    bot: object | None = None
+    dp: object | None = None
+    # Estado por componente para /health (BUG-004): escrito por TaskSupervisor
+    # y por run_bot/Reconciler; formato: {"status": str, "since": iso,
+    # "last_error": str|None, "restarts": int}
+    component_state: dict = field(default_factory=dict)
 
     def bundle(self, session) -> ServiceBundle:
         settings_svc = SettingsService(session, self.settings)

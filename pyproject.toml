@@ -1,6 +1,6 @@
 [project]
 name = "hj-proxy-store"
-version = "1.0.1"
+version = "1.0.2"
 description = "Bot profesional de Telegram para la comercialización legítima de proxies (modelo de reventa bajo demanda) — proveedor HProxy, pagos NOWPayments."
 readme = "README.md"
 requires-python = ">=3.12"

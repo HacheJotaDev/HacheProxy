@@ -36,6 +36,10 @@ class Reconciler:
         logger.info("Conciliador iniciado (intervalo %ss)", interval)
         # Primer ciclo rápido para recuperar reinicios
         await self._safe_tick()
+        # BUG-004: publicar estado real para /health tras el primer ciclo OK.
+        from app.services.supervisor import set_component
+
+        set_component(self.container, "reconciler", "running")
         while not self._stop.is_set():
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=interval)

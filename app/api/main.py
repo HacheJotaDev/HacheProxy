@@ -16,10 +16,40 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from app import __version__
-from app.logging_setup import get_logger
+from app.logging_setup import get_logger, redact_text
 from app.services.container import AppContainer
 
 logger = get_logger(__name__)
+
+# Estados internos de un componente que significan "hay un problema ahora".
+_BAD_COMPONENT_STATES = frozenset({"failed", "restarting", "error", "unknown"})
+
+
+def _component_status(container: AppContainer, name: str, *, enabled: bool = True) -> str:
+    """Traduce component_state[name] al vocabulario público de /health.
+
+    - disabled: el componente no está configurado (p. ej. sin BOT_TOKEN).
+    - running / starting / restarting / failed.
+    El estado "unknown" (sin supervisor detrás) se trata como fallo: nunca
+    reportamos operativo algo que no podemos verificar (BUG-004).
+    """
+    if not enabled:
+        return "disabled"
+    status = (container.component_state.get(name) or {}).get("status", "unknown")
+    if status == "running":
+        return "running"
+    if status in ("starting",):
+        return "starting"
+    if status in ("restarting",):
+        return "restarting"
+    return "failed"
+
+
+def _last_error(container: AppContainer, name: str) -> str | None:
+    err = (container.component_state.get(name) or {}).get("last_error")
+    if not err:
+        return None
+    return redact_text(err)[:200]
 
 
 def build_api(container: AppContainer) -> FastAPI:
@@ -28,23 +58,60 @@ def build_api(container: AppContainer) -> FastAPI:
 
     @app.get("/health")
     async def health():
+        components: dict[str, str] = {"api": "ok"}  # este endpoint responde: la API vive
+
+        # --- Base de datos ---
         try:
             async with container.sessionmaker() as session:
                 from sqlalchemy import text
 
                 await session.execute(text("SELECT 1"))
             db_ok = True
+            components["database"] = "ok"
         except Exception as exc:
             logger.warning("Health check DB falló: %s", exc)
             db_ok = False
-        return {
-            "status": "ok" if db_ok else "degraded",
+            components["database"] = "error"
+
+        # --- Telegram (v1.0.2, BUG-004) ---
+        # "disabled": sin BOT_TOKEN. "starting": en arranque. "running": el bot
+        # se autenticó contra Telegram y está en polling/webhook activo.
+        # "restarting"/"failed": la tarea murió (supervisor reintenta o ya no).
+        telegram_status = _component_status(
+            container, "bot", enabled=bool(settings.bot_token)
+        )
+        components["telegram"] = telegram_status
+
+        # --- Conciliador ---
+        reconciler_status = _component_status(container, "reconciler")
+        components["reconciler"] = reconciler_status
+
+        degraded = (
+            not db_ok
+            or telegram_status in _BAD_COMPONENT_STATES
+            or reconciler_status in _BAD_COMPONENT_STATES
+        )
+        payload: dict = {
+            "status": "degraded" if degraded else "ok",
             "version": __version__,
             "app_env": settings.app_env,
             "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "hproxy_mode": settings.hproxy_api_mode,
             "np_sandbox": settings.nowpayments_sandbox,
+            "components": components,
         }
+        if telegram_status in _BAD_COMPONENT_STATES:
+            payload["telegram_last_error"] = _last_error(container, "bot")
+        if reconciler_status in _BAD_COMPONENT_STATES:
+            payload["reconciler_last_error"] = _last_error(container, "reconciler")
+
+        if not db_ok:
+            # Fallo de infraestructura: que Docker considere el contenedor
+            # unhealthy (se reinicia entero). Es lo único que justifica 503.
+            return JSONResponse(status_code=503, content=payload)
+        # Telegram/conciliador caídos: 200 con status=degraded. Un reinicio de
+        # contenedor no arregla un fallo del bot y rompería la API/IPN.
+        return payload
 
     @app.post(settings.nowpayments_ipn_path + "/{path_token}")
     async def nowpayments_ipn(request: Request, path_token: str):

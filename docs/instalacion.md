@@ -107,11 +107,35 @@ El instalador hace, en orden:
 ```bash
 cd /opt/hj-proxy-store
 docker compose ps                        # ambos servicios "running/healthy"
-curl http://127.0.0.1:8000/health        # {"status":"ok"}
-docker compose logs --tail=30 app        # debe decir "Bot en modo long polling"
+curl http://127.0.0.1:8000/health        # ver abajo: estado POR COMPONENTE
+docker compose logs --tail=30 app        # debe decir "Bot autenticado como @..." y "Bot en modo long polling"
 docker stats --no-stream                 # consumo real de memoria
 systemctl status docker --no-pager | head -5
 ```
+
+Desde v1.0.2, `/health` informa el estado de cada componente; la verdad ya no
+depende de que la API viva:
+
+```json
+{
+  "status": "ok",
+  "version": "1.0.2",
+  "components": {
+    "api": "ok",
+    "database": "ok",
+    "telegram": "running",
+    "reconciler": "running"
+  }
+}
+```
+
+- `telegram`: `disabled` (sin BOT_TOKEN), `starting`, `running` (se autenticó
+  contra Telegram y está en polling/webhook), `restarting` (fallo y reintento
+  con backoff) o `failed` (caído). Con Telegram configurado y caído el estado
+  global pasa a `degraded` y aparece `telegram_last_error` (sin secretos).
+- Solo un fallo de PostgreSQL responde HTTP 503 (Docker marca el contenedor
+  unhealthy); un fallo del bot responde 200 + `degraded` para no reiniciar el
+  contenedor entero (la API y el IPN deben seguir vivos).
 
 Arranque automático tras reinicios: `restart: unless-stopped` + Docker habilitado como servicio (`systemctl enable docker`).
 
@@ -313,7 +337,19 @@ El contenedor de validación se elimina solo; no toca tu volumen `pgdata`.
 
 ```bash
 docker compose ps
-docker compose exec app python -c "from app import __version__; print(__version__)"   # 1.0.1
-curl http://127.0.0.1:8000/health          # "version":"1.0.1"
+docker compose exec app python -c "from app import __version__; print(__version__)"   # 1.0.2
+curl http://127.0.0.1:8000/health          # "version":"1.0.2" + components (telegram: running)
 grep '^LIVE_ORDERS_ENABLED=' .env          # false
 ```
+
+### Notas de la v1.0.2
+
+- **BUG-003**: causa raíz fue un `NameError` (variable `logger` no definida en
+  `run_bot()`) que mataba la tarea del bot en silencio; ahora existe
+  supervisión de tareas (`app/services/supervisor.py`) con reintentos con
+  backoff y registro con redacción de secretos. Si ves `Tarea crítica 'bot'
+  falló…` en los logs, el motivo real del fallo aparecerá en ese ERROR.
+- **BUG-005**: `scripts/update.sh` ahora espera hasta 120 s y distingue
+  "iniciándose" de "fallo definitivo"; sale 0 si todo OK, 2 si el servicio está
+  arriba pero degradado (mira los componentes impresos), 1 si hay fallo
+  definitivo (imprime `docker compose ps` y los últimos logs).
