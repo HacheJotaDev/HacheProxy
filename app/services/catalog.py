@@ -175,16 +175,16 @@ class CatalogService:
         for row in rows:
             if row.state == RETIRED_STATE or not row.available:
                 continue
-            try:
-                quote = await provider.quote_price(
-                    row.provider_product_id,
-                    max(1, int(row.min_quantity or 1)),
-                    country="USA" if row.shape == "per_ip" else None,
-                    period_days=30 if row.shape == "per_ip" else None,
-                )
-            except HProxyError as exc:
+            quote, failure = await self._quote_for_verification(provider, row)
+            if quote is None:
                 failed += 1
-                errors.append(f"{row.provider_product_id}: {str(exc)[:120]}")
+                errors.append(f"{row.provider_product_id}: {failure}")
+                # v1.4.1: la CAUSA queda persistida POR PRODUCTO — el informe
+                # de costos nombra el producto y por qué sigue pendiente.
+                row.meta = {
+                    **(row.meta or {}),
+                    "cost_verification_error": failure[:200],
+                }
                 continue
             qty = max(1, int(quote.quantity or row.min_quantity or 1))
             unit = int(quote.total_cents) // qty if quote.total_cents else None
@@ -192,11 +192,16 @@ class CatalogService:
                 # Un coste 0/nulo del price door NO es un coste válido:
                 # queda pendiente (jamás $0.00 comercializable).
                 pending += 1
-                errors.append(f"{row.provider_product_id}: price door sin coste unitario")
+                failure = "price door sin coste unitario reconocible (yourCostCents ausente o 0)"
+                errors.append(f"{row.provider_product_id}: {failure}")
+                row.meta = {**(row.meta or {}), "cost_verification_error": failure}
                 continue
             row.cost_cents = unit
             row.list_cents = quote.list_cents if quote.list_cents and quote.list_cents > 0 else None
             row.cost_verified_at = now
+            if (row.meta or {}).get("cost_verification_error"):
+                # Verificado: se limpia la causa del intento fallido anterior.
+                row.meta = {k: v for k, v in (row.meta or {}).items() if k != "cost_verification_error"}
             verified += 1
         await self.session.flush()
         await audit.log(
@@ -205,6 +210,68 @@ class CatalogService:
             data={"verified": verified, "pending": pending, "failed": failed},
         )
         return {"verified": verified, "pending": pending, "failed": failed, "errors": errors[:10]}
+
+    async def _quote_for_verification(self, provider, row: Product):
+        """Cotización de verificación con REINTENTOS oficiales (v1.4.1).
+
+        El price door exige país/periodo en los productos por dirección; la
+        forma del producto es una heurística y puede clasificar mal. Estrategia:
+        1. Intento según la forma (per_ip → USA/30 días; resto → cantidad sola).
+        2. Si falla y fue SIN país: reintentar con país/periodo (forma mal
+           clasificada — per-GB/per-IP).
+        3. Si falla y fue CON país: consultar GET /products/{id}/options y
+           reintentar con el PRIMER PAÍS disponible (el producto puede no
+           venderse en USA) y su primer periodo.
+        Devuelve (quote, None) o (None, causa). Solo consultas GET.
+        """
+        pid = row.provider_product_id
+        qty = max(1, int(row.min_quantity or 1))
+        first_error = ""
+        per_ip = row.shape == "per_ip"
+        # 1) Intento según la forma.
+        try:
+            if per_ip:
+                return await provider.quote_price(pid, qty, country="USA", period_days=30), None
+            return await provider.quote_price(pid, qty), None
+        except HProxyError as exc:
+            first_error = str(exc)
+        # 2) La forma puede mentir: reintentar con país/periodo por defecto
+        #    (solo si el primer intento fue SIN país: no repetir el mismo fallo).
+        if not per_ip:
+            try:
+                return await provider.quote_price(pid, qty, country="USA", period_days=30), None
+            except HProxyError:
+                pass
+        # 3) Sin USA a la venta: primer país disponible del configurador
+        #    oficial (GET /products/{id}/options) y su primer periodo.
+        try:
+            options = await provider.product_options(pid)
+            countries = (options or {}).get("countries") or []
+            country = None
+            for c in countries:
+                if isinstance(c, dict) and c.get("alpha3"):
+                    country = str(c["alpha3"])
+                    break
+                elif isinstance(c, str):
+                    country = c
+                    break
+            periods = (options or {}).get("periods") or []
+            period = None
+            for pd in periods:
+                if isinstance(pd, dict) and str(pd.get("days", "")).isdigit():
+                    period = int(pd["days"])
+                    break
+                elif isinstance(pd, int):
+                    period = pd
+                    break
+            if country:
+                return (
+                    await provider.quote_price(pid, qty, country=country, period_days=period),
+                    None,
+                )
+        except HProxyError:
+            pass
+        return None, first_error[:160] or "el price door no respondió con una cotización"
 
     async def costs_report(self, provider) -> list[CostReportRow]:
         """v1.4.0 (BUG-02): informe COMPLETO de costes comerciales.
@@ -237,6 +304,8 @@ class CatalogService:
                 cost_cents=row.cost_cents,
                 list_cents=row.list_cents,
                 verified_at=row.cost_verified_at.isoformat() if row.cost_verified_at else None,
+                # v1.4.1: causa persistida de por qué sigue pendiente (si hay).
+                error=(row.meta or {}).get("cost_verification_error"),
             )
             # Variaciones país/periodo del price-list oficial (solo lectura).
             # Per-GB/tier responden 400 no_price_list: sin variaciones.

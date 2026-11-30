@@ -63,6 +63,11 @@ NETWORK_SUFFIXES = {
     "matic": "Polygon",
     "arb": "Arbitrum",
     "base": "Base",
+    # v1.4.1: redes de la respuesta REAL autenticada de /merchant/coins
+    # (USDCARC20, USDTARC20, USDTOPBNB…). ARC20 y opBNB son los sufijos de red
+    # de esos identificadores oficiales.
+    "arc20": "ARC20",
+    "opbnb": "opBNB",
     "lna": "Lightning",
     "mainnet": "Ethereum (mainnet)",
     "erc20l2": "Ethereum L2",

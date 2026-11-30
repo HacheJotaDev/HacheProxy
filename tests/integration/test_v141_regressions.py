@@ -1,0 +1,474 @@
+"""Regresiones v1.4.1 — corrección del parser de NOWPayments.
+
+Basadas en la respuesta REAL autenticada de GET /merchant/coins (producción
+del socio):
+
+    {"selectedCurrencies": ["TRVL", "USDCARC20", "CHIPARB", "USDTOPBNB",
+     "GBSC", "KTABASE", "ASTERBSC", "OKB", "USDTARC20"]}
+
+- El parser reconoce «selectedCurrencies» (antes: «objeto sin lista de
+  monedas reconocible» → el comercio quedaba sin monedas).
+- Normalización de caja SIN perder la red del sufijo: la lista pública real
+  está 100% en minúsculas (verificado en vivo: usdcarc20, usdtarc20, chiparb,
+  asterbsc, okb) — mayúsculas y minúsculas producen el mismo identificador
+  y la misma etiqueta con red.
+- Errores DISTINTOS: interpretación (NpParseError, la API respondió pero la
+  forma no se entiende) ≠ autenticación (NpError HTTP 401/403) ≠ red caída ≠
+  lista realmente vacía. El diagnóstico NUNCA informa «0 monedas» ante un
+  error de lectura (las monedas son ilegibles, no inexistentes).
+- El producto pendiente de verificar: causa persistida POR PRODUCTO y
+  reintentos oficiales (price door por país/periodo + /options).
+
+Sin pagos, pedidos ni cambios en configuraciones compartidas: todo contra
+los simuladores (controles de abuso y gate de aprovisionamiento intactos).
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from app.integrations.hproxy import HProxyError
+from app.integrations.nowpayments.client import NowPaymentsClient
+from app.integrations.nowpayments.mock import MOCK_SELECTED_CURRENCIES
+from app.integrations.nowpayments.schemas import NpError, NpParseError
+from app.money import currency_label
+from tests.conftest import seed_catalog
+from tests.integration.tg_client import make_client
+
+# Respuesta REAL autenticada de GET /merchant/coins (producción del socio).
+REAL_MERCHANT_COINS_RESPONSE = {
+    "selectedCurrencies": [
+        "TRVL",
+        "USDCARC20",
+        "CHIPARB",
+        "USDTOPBNB",
+        "GBSC",
+        "KTABASE",
+        "ASTERBSC",
+        "OKB",
+        "USDTARC20",
+    ]
+}
+
+# La misma lista, normalizada a la convención canónica (minúsculas) de la
+# API — verificada en vivo contra GET /v1/currencies (lista 100% minúsculas).
+REAL_MERCHANT_COINS_NORMALIZED = [
+    "trvl",
+    "usdcarc20",
+    "chiparb",
+    "usdtopbnb",
+    "gbsc",
+    "ktabase",
+    "asterbsc",
+    "okb",
+    "usdtarc20",
+]
+
+
+# ================================================== selectedCurrencies (parser)
+
+
+async def test_parser_reconoce_la_respuesta_real_del_comercio():
+    """El JSON REAL autenticado se interpreta íntegro (la causa del error)."""
+    got = NowPaymentsClient._extract_currency_list(
+        REAL_MERCHANT_COINS_RESPONSE, source="/merchant/coins"
+    )
+    assert got == REAL_MERCHANT_COINS_NORMALIZED
+    assert len(got) == 9
+
+
+async def test_normalizacion_de_caja_sin_perder_la_red():
+    """Mayúsculas del comercio y minúsculas canónicas: mismo identificador.
+
+    La red viaja en el sufijo y sobrevive a la normalización: ARC20, opBNB,
+    BSC, Base y Arbitrum siguen identificándose en la etiqueta.
+    """
+    extract = NowPaymentsClient._extract_currency_list
+    for upper, lower in zip(MOCK_SELECTED_CURRENCIES, REAL_MERCHANT_COINS_NORMALIZED):
+        assert extract({"selectedCurrencies": [upper]}, source="t") == [lower]
+        assert extract({"currencies": [lower]}, source="t") == [lower]
+    # Etiquetas con red identificada, idénticas con cualquier caja:
+    assert currency_label("USDCARC20") == currency_label("usdcarc20") == "USDC (ARC20)"
+    assert currency_label("USDTARC20") == currency_label("usdtarc20") == "USDT (ARC20)"
+    assert currency_label("USDTOPBNB") == currency_label("usdtopbnb") == "USDT (opBNB)"
+    assert currency_label("KTABASE") == "KTA (Base)"
+    assert currency_label("CHIPARB") == "CHIP (Arbitrum)"
+    assert currency_label("ASTERBSC") == "ASTER (BSC (BEP20))"
+    assert currency_label("GBSC") == "G (BSC (BEP20))"
+    # Tokens nativos sin sufijo de red: sin paréntesis inventado.
+    assert currency_label("TRVL") == "TRVL"
+    assert currency_label("OKB") == "OKB"
+
+
+async def test_formas_reconocidas_y_preferencia_oficial():
+    """«currencies» (forma pública) sigue funcionando y tiene preferencia."""
+    extract = NowPaymentsClient._extract_currency_list
+    assert extract({"currencies": ["btc"]}, source="t") == ["btc"]
+    assert extract({"coins": ["btc"]}, source="t") == ["btc"]
+    assert extract(["btc"], source="t") == ["btc"]
+    assert extract({"currencies": [{"currency": "btc"}, {"code": "eth"}]}, source="t") == ["btc", "eth"]
+    assert extract({"selectedCurrencies": ["BTC"]}, source="t") == ["btc"]
+    # Con varias claves presentes, la forma pública oficial manda.
+    both = {"currencies": ["btc"], "selectedCurrencies": ["eth"], "coins": ["ltc"]}
+    assert extract(both, source="t") == ["btc"]
+
+
+async def test_objetos_y_espacios_en_selected_currencies():
+    """Elementos objeto y con espacios: se normalizan igual de bien."""
+    extract = NowPaymentsClient._extract_currency_list
+    assert extract({"selectedCurrencies": [{"currency": " TRVL "}, {"code": "OKB"}]}, source="t") == [
+        "trvl",
+        "okb",
+    ]
+
+
+# ============================================ distinción de causas de fallo
+
+
+async def test_error_de_interpretacion_cita_las_claves_recibidas():
+    """NpParseError distinto de NpError HTTP: forma desconocida diagnosticada."""
+    with pytest.raises(NpParseError) as exc:
+        NowPaymentsClient._extract_currency_list({"loquesea": [1]}, source="/merchant/coins")
+    assert "Claves recibidas: [loquesea]" in str(exc.value)
+    assert "selectedCurrencies" in str(exc.value)
+    assert exc.value.status_code is None
+    # NpParseError ES NpError (compatibilidad de los que ya lo capturan),
+    # pero los errores de autenticación siguen siendo otro tipo de fallo.
+    assert issubclass(NpParseError, NpError)
+
+
+async def test_diagnostico_distingue_cinco_causas(env):
+    """ok ≠ vacío real ≠ interpretación ≠ HTTP (auth) ≠ red caída."""
+
+    async def diag() -> dict:
+        async with env.sm() as session:
+            return await env.container.bundle(session).payments.diagnose_coins()
+
+    # 1) La respuesta REAL del comercio: legible y con sus 9 monedas.
+    env.np.merchant_coins_mode = "selected"
+    d = await diag()
+    assert d["conclusion"] == "ok"
+    assert d["merchant"]["count"] == 9
+    assert d["merchant"]["sample"] == REAL_MERCHANT_COINS_NORMALIZED[:8]
+    assert d["merchant"]["shape"] == "selectedCurrencies"
+
+    # 2) Vacío REAL (lista reconocida sin monedas): instrucción Coin settings.
+    env.np.merchant_coins_mode = "empty"
+    d = await diag()
+    assert d["conclusion"] == "empty_merchant_coins"
+    assert d["merchant"]["count"] == 0
+    assert d["public"]["status"] == "ok"
+    assert "Coin settings" in d["hint"]
+
+    # 3) Error de INTERPRETACIÓN: la API respondió, la forma no se entendió.
+    env.np.merchant_coins_mode = "unknown"
+    d = await diag()
+    assert d["conclusion"] == "merchant_coins_parse_error"
+    # count None: NO se afirma «0 monedas» — son ilegibles, no inexistentes.
+    assert d["merchant"]["count"] is None
+    assert d["public"]["status"] == "ok"          # la API está viva
+    assert "no se pudo interpretar" in d["hint"]
+    assert "0 monedas" not in d["hint"].replace("NO se afirma que el comercio tenga 0 monedas", "")
+
+    # 4) Error HTTP (autenticación/entorno): 401/403, con estado exacto.
+    env.np.merchant_coins_mode = "error"
+    d = await diag()
+    assert d["conclusion"] == "merchant_coins_error"
+    assert d["merchant"]["error"] == "HTTP 500"
+    assert d["merchant"]["count"] is None
+
+    # 5) Red caída: nada responde.
+    env.np.fail_currencies = True
+    d = await diag()
+    assert d["conclusion"] == "api_unreachable"
+    env.np.merchant_coins_mode = "dict"
+    env.np.fail_currencies = False
+
+
+async def test_vista_de_monedas_no_informa_cero_ante_error_de_lectura(env, monkeypatch):
+    """El panel NUNCA dice «0 monedas habilitadas» si hubo error de lectura."""
+    await seed_catalog(env)
+    env.np.merchant_coins_mode = "unknown"
+    admin = await make_client(env, monkeypatch, 999)
+    await admin.start()
+    await admin.send("/admin")
+    await admin.press("Mantenimiento")
+    await admin.press("Monedas")
+    text = admin.text()
+    assert "ILEGIBLES" in text
+    assert "no se pudo interpretar" in text
+    assert "No se informa «0 monedas»" in text
+    assert "0 monedas habilitadas" not in text
+    # La conclusión guía sin culpar a la configuración del comercio.
+    assert "formato desconocido" in text
+
+    # Con la respuesta REAL del comercio: las 9 monedas, legibles.
+    env.np.merchant_coins_mode = "selected"
+    await admin.press("Repetir diagnóstico")
+    text = admin.text()
+    assert "Monedas del comercio (GET /merchant/coins): 9" in text
+    assert "trvl, usdcarc20, chiparb" in text
+    assert "selectedCurrencies" in text
+    env.np.merchant_coins_mode = "dict"
+
+
+async def test_callejon_de_compra_con_error_de_lectura_avisa_bien(env, monkeypatch):
+    """Ante un error de interpretación el admin recibe la causa exacta."""
+    await seed_catalog(env)
+    env.settings.public_base_url = ""
+    env.np.merchant_coins_mode = "unknown"
+    client = await make_client(env, monkeypatch, 777)
+    await client.start()
+    await client.press("Comprar proxies")
+    await client.press("Residencial")
+    await client.press("Residencial Lite")
+    await client.press("Elegir cantidad")
+    await client.press("Cotizar")
+    await client.press("Acepto")
+    assert "no hay criptomonedas de pago disponibles" in client.text()
+    alerts = [m for m in env.notifier.admin_messages if "Selector de moneda sin salida" in m]
+    assert alerts and "no se pudo interpretar" in alerts[0]
+    assert "ilegibles, no necesariamente cero" in alerts[0]
+    env.np.merchant_coins_mode = "dict"
+
+
+async def test_flujo_de_pago_con_la_lista_real_del_comercio(env, monkeypatch):
+    """Con las 9 monedas reales el selector funciona y ninguna se pierde."""
+    await seed_catalog(env)
+    env.settings.public_base_url = ""
+    env.np.merchant_coins_mode = "selected"
+    client = await make_client(env, monkeypatch, 779)
+    await client.start()
+    await client.press("Comprar proxies")
+    await client.press("Residencial")
+    await client.press("Residencial Lite")
+    await client.press("Elegir cantidad")
+    # Cantidad 5 (total $4): por debajo del mínimo de la pasarela ($2) el
+    # pedido se rechaza correctamente — con 1 GB no llega al mínimo.
+    await client.press("+")
+    await client.press("+")
+    await client.press("+")
+    await client.press("+")
+    await client.press("Cotizar")
+    await client.press("Acepto")
+    # Las 9 monedas reales, con la red identificada en el botón.
+    labels = [b.get("text") or "" for b in client.buttons()]
+    assert any("USDC (ARC20)" in t for t in labels), labels
+    assert any("USDT (opBNB)" in t for t in labels), labels
+    assert any("OKB" == t for t in labels), labels
+    # El identificador que viaja a la API es el canónico en minúsculas.
+    datas = [b.get("callback_data") or "" for b in client.buttons()]
+    assert any(":usdcarc20" in d for d in datas), datas
+    # Elegir USDC (ARC20): factura directa emitida con el mismo identificador.
+    await client.press("USDC (ARC20)")
+    assert "Pago directo generado" in client.text()
+    assert "USDC (ARC20)" in client.text()
+    env.np.merchant_coins_mode = "dict"
+
+
+# ==================================== producto pendiente: causa por producto
+
+
+async def test_producto_pendiente_nombra_causa_y_reintenta_pais(env):
+    """El informe nombra el producto pendiente y su causa exacta (v1.4.1)."""
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        assert (await bundle.catalog.sync_catalog(env.hp))["ok"]
+        await session.commit()
+
+    # residential-lite: price door caído del todo → causa persistida.
+    env.hp.fail_quote_products = {"residential-lite"}
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        result = await bundle.catalog.verify_costs(env.hp)
+        await session.commit()
+        assert result["failed"] >= 1
+
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        lite = await bundle.catalog.get_by_provider_id("residential-lite")
+        assert lite.cost_cents is None
+        assert "price door no disponible" in (lite.meta or {}).get("cost_verification_error", "")
+        assert not await bundle.catalog.list_sellable("residential")
+
+        # El INFORME nombra producto y causa (no solo «pendiente»).
+        report = await bundle.catalog.costs_report(env.hp)
+        row = next(r for r in report if r.provider_product_id == "residential-lite")
+        assert row.cost_cents is None
+        assert row.error and "price door no disponible" in row.error
+        await session.rollback()
+
+    # Al recuperarse el price door, la causa se limpia y el coste se fija.
+    env.hp.fail_quote_products = set()
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        result = await bundle.catalog.verify_costs(env.hp)
+        await session.commit()
+        assert result["verified"] >= 5
+        lite = await bundle.catalog.get_by_provider_id("residential-lite")
+        assert lite.cost_cents == 40
+        assert "cost_verification_error" not in (lite.meta or {})
+
+
+async def test_reintento_con_pais_cuando_la_forma_miente(env):
+    """Producto por-unidad que exige país: la verificación lo descubre."""
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        assert (await bundle.catalog.sync_catalog(env.hp))["ok"]
+        await session.commit()
+
+    # ipv4-per-gb clasificado por-unidad, pero /price exige país (real: un
+    # producto por dirección mal clasificado por la heurística de forma).
+    env.hp.require_country_products = {"ipv4-per-gb"}
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        result = await bundle.catalog.verify_costs(env.hp)
+        await session.commit()
+        # El reintento con USA/30 encontró el coste: verificado igualmente.
+        row = await bundle.catalog.get_by_provider_id("ipv4-per-gb")
+        assert row.cost_cents == 30
+        assert row.cost_verified_at is not None
+        assert result["failed"] == 0
+    env.hp.require_country_products = set()
+
+
+async def test_reintento_con_options_cuando_usa_no_esta_a_la_venta(env):
+    """Producto por-IP sin USA a la venta: /options da el primer país."""
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        assert (await bundle.catalog.sync_catalog(env.hp))["ok"]
+        await session.commit()
+
+    # isp-dedicated SIN USA a la venta (error real de país no disponible):
+    # intento 1 (USA) falla; /options devuelve [DEU, USA] → cotiza DEU/30.
+    env.hp.fail_quote_countries = {"isp-dedicated": {"USA"}}
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        result = await bundle.catalog.verify_costs(env.hp)
+        await session.commit()
+        assert result["failed"] == 0
+        row = await bundle.catalog.get_by_provider_id("isp-dedicated")
+        # Cotización DEU/30 del price door del mock: your 270 por IP.
+        assert row.cost_cents == 270
+        assert row.cost_verified_at is not None
+        assert "cost_verification_error" not in (row.meta or {})
+    env.hp.fail_quote_countries = {}
+
+
+async def test_producto_irrecuperable_permanece_pendiente_con_causa(env, monkeypatch):
+    """Ni price door ni /options: pendiente, sin venta, con la causa en el panel."""
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        assert (await bundle.catalog.sync_catalog(env.hp))["ok"]
+        await session.commit()
+
+    env.hp.fail_quote_products = {"residential-lite"}
+
+    class NoOptions:
+        """/options también caído: sin salida alguna (solo lectura)."""
+
+        async def product_options(self, product_id):
+            raise HProxyError("500 (mock): options no disponible", status_code=500, code="internal_error")
+
+    real_quote = env.hp.quote_price
+    real_options = env.hp.product_options
+
+    async def quote_with_dead_options(pid, qty, **kw):
+        if pid == "residential-lite":
+            raise HProxyError("503 (mock): price door caído", status_code=503, code="unavailable")
+        return await real_quote(pid, qty, **kw)
+
+    env.hp.quote_price = quote_with_dead_options
+    env.hp.product_options = NoOptions().product_options
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        result = await bundle.catalog.verify_costs(env.hp)
+        await session.commit()
+        assert result["failed"] >= 1
+        lite = await bundle.catalog.get_by_provider_id("residential-lite")
+        assert lite.cost_cents is None
+        assert "price door caído" in (lite.meta or {}).get("cost_verification_error", "")
+        assert not await bundle.catalog.list_sellable("residential")
+        await session.rollback()
+    env.hp.quote_price = real_quote
+    env.hp.product_options = real_options
+    env.hp.fail_quote_products = set()
+
+    # El panel muestra el producto con su causa exacta (sin re-verificar:
+    # la causa persistida del intento fallido es la que debe verse).
+    admin = await make_client(env, monkeypatch, 999)
+    await admin.start()
+    await admin.send("/admin")
+    await admin.press("Catálogo")
+    assert "Precio pendiente de verificar" in admin.text()
+    await admin.press("Informe de costos")
+    # El informe se parte en varios mensajes (límite de Telegram): se busca
+    # en todas las pantallas enviadas.
+    assert admin.visible("Residencial Lite (demo)")
+    assert admin.visible("Error de verificación")
+    assert admin.visible("price door caído")
+    env.hp.quote_price = real_quote
+    env.hp.product_options = real_options
+
+
+# ============================================ informe de costos completo
+
+
+async def test_informe_de_costos_completo_funciona(env, monkeypatch):
+    """Informe completo verificado: verificados + pendientes con causa."""
+    await seed_catalog(env)
+    admin = await make_client(env, monkeypatch, 999)
+    await admin.start()
+    await admin.send("/admin")
+    await admin.press("Catálogo")
+    await admin.press("Informe de costos")
+    # El informe se parte en varios mensajes (límite de Telegram): se busca
+    # en todas las pantallas enviadas. Los 11 productos, verificados o
+    # pendientes con causa — sin inventar ningún $0.00.
+    assert admin.visible("Residencial Lite (demo)")
+    assert admin.visible("Costo revendedor: $0.40/GB")
+    assert admin.visible("Precio público del proveedor: $0.55/GB")
+    assert admin.visible("USA/30d")          # línea de variación país/periodo
+    assert admin.visible("ISP dedicado por IP (demo)")
+    # El parque retirado/aparcado aparece con su estado real.
+    assert admin.visible("retired") or admin.visible("parked") or admin.visible("sin disponibilidad")
+    for screen_text in admin.screens:
+        assert "$0.00" not in (screen_text.get("text") or "")
+
+
+async def test_script_de_monedas_con_respuesta_real(monkeypatch, capsys):
+    """scripts/costs_report.py --coins: legible con la lista real y sus redes."""
+    import importlib.util
+    from types import SimpleNamespace
+
+    from app import config as config_mod
+    from app.integrations import nowpayments as np_pkg
+    from app.integrations.nowpayments import MockNowPaymentsClient
+
+    spec = importlib.util.spec_from_file_location(
+        "costs_report_script_141", "/home/z/my-project/HacheProxy/scripts/costs_report.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    fake_settings = SimpleNamespace(
+        hproxy_api_key="hpx_no_se_imprime",
+        hproxy_api_base_url="https://hproxy.com/api/v1",
+        nowpayments_api_key="np_no_se_imprime",
+        nowpayments_base_url="https://api.nowpayments.io/v1",
+        nowpayments_sandbox=False,
+    )
+    mock = MockNowPaymentsClient()
+    mock.merchant_coins_mode = "selected"
+    monkeypatch.setattr(config_mod, "get_settings", lambda: fake_settings)
+    monkeypatch.setattr(np_pkg, "NowPaymentsClient", lambda _k, _u, **_kw: mock)
+
+    rc = await mod.coins_report(as_json=False)
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "Monedas del comercio (GET /merchant/coins): ok · 9" in out
+    assert "trvl, usdcarc20, chiparb" in out
+    assert "Monedas generales (GET /currencies, público): ok · 20" in out
+    assert "CONCLUSIÓN: el comercio tiene monedas habilitadas" in out
+    assert "np_no_se_imprime" not in out
+    assert "hpx_no_se_imprime" not in out

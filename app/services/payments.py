@@ -26,7 +26,7 @@ from sqlalchemy import func, select, update
 
 from app.config import Settings
 from app.db.models import Order, Payment, WebhookEvent
-from app.integrations.nowpayments import NpError, NpPayment, verify_ipn_signature
+from app.integrations.nowpayments import NpError, NpParseError, NpPayment, verify_ipn_signature
 from app.logging_setup import get_logger
 from app.money import currency_label, decimal_to_cents, fmt_usd, is_partial
 from app.services import audit, ledger
@@ -237,10 +237,15 @@ class PaymentService:
 
         Devuelve {"merchant": {"status", "count", "sample", "shape", "error"},
         "public": {"status", "count", "sample"}, "store": [...], "conclusion",
-        "hint"}: una lista VACÍA del comercio (API viva) se distingue de un
-        error HTTP o timeout, y la pista indica qué habilitar en el panel de
-        NOWPayments (Coin settings) — el cambio lo hace el titular de la
-        cuenta, nunca este bot.
+        "hint"}. Causas DISTINTAS (v1.4.1):
+        - "ok" + count>0 → el comercio tiene monedas legibles.
+        - "ok" + count==0 → vacío REAL (habilitar en Coin settings).
+        - "parse_error"  → la API respondió pero la FORMA no se entendió:
+          NO se informa «0 monedas» (puede haberlas: no se pudieron leer).
+        - "http_error"   → rechazo HTTP (401/403 = autenticación/entorno).
+        - "network_error" → la API no responde.
+        La pista indica qué hacer; el cambio en la cuenta lo hace el titular,
+        nunca este bot.
         """
         out: dict = {
             "merchant": {"status": "?", "count": 0, "sample": [], "shape": "", "error": ""},
@@ -261,10 +266,21 @@ class PaymentService:
                 "shape": ",".join(sorted(raw.keys()))[:80],
                 "error": "",
             }
+        except NpParseError as exc:
+            # v1.4.1: la API RESPONDIÓ (probablemente con monedas) pero no se
+            # pudo interpretar la respuesta. count = None: NO se afirma «0
+            # monedas» — son ILEGIBLES, no inexistentes.
+            out["merchant"] = {
+                "status": "parse_error",
+                "count": None,
+                "sample": [],
+                "shape": "",
+                "error": str(exc)[:200],
+            }
         except NpError as exc:
             out["merchant"] = {
                 "status": "http_error" if exc.status_code else "network_error",
-                "count": 0, "sample": [], "shape": "",
+                "count": None, "sample": [], "shape": "",
                 "error": f"HTTP {exc.status_code}" if exc.status_code else str(exc)[:160],
             }
         # 2) Monedas generales (públicas): ¿está la API viva?
@@ -284,7 +300,8 @@ class PaymentService:
             }
         # 3) Monedas habilitadas en ESTA tienda (ajuste local).
         out["store"] = await self.svc.get_enabled_currencies()
-        # 4) Conclusión inequívoca.
+        # 4) Conclusión inequívoca (v1.4.1: el error de interpretación NO se
+        # informa como «0 monedas» — son monedas ilegibles, no inexistentes).
         m = out["merchant"]
         if m["status"] == "ok" and m["count"] > 0:
             out["conclusion"] = "ok"
@@ -296,6 +313,14 @@ class PaymentService:
                 "habilitadas: actívalas en el panel de NOWPayments (Coin settings "
                 "→ Coins) con la cuenta del titular. Este bot no cambia ajustes "
                 "de la cuenta (compartida con otras tiendas)."
+            )
+        elif m["status"] == "parse_error":
+            out["conclusion"] = "merchant_coins_parse_error"
+            out["hint"] = (
+                "La API de NOWPayments respondió, pero la respuesta no se pudo "
+                "interpretar (formato desconocido). NO se afirma que el comercio "
+                "tenga 0 monedas: no se pudieron leer. Actualiza HacheProxy o "
+                "reporta la respuesta cruda (sin claves) para adaptar el parser."
             )
         elif out["public"]["status"] == "ok":
             out["conclusion"] = "merchant_coins_error"

@@ -31,6 +31,7 @@ from app.integrations.nowpayments.schemas import (
     NpError,
     NpInvoice,
     NpMinAmount,
+    NpParseError,
     NpPayment,
 )
 
@@ -225,43 +226,72 @@ class NowPaymentsClient:
             raise NpError(f"Respuesta de min-amount con valor no numérico: {data}") from exc
         return NpMinAmount(min_amount=value, currency_from=currency_from, currency_to=currency_to)
 
+    # Claves de lista de monedas reconocidas, por orden de preferencia:
+    # - "currencies"          → forma oficial de GET /v1/currencies (público),
+    #                           verificada en vivo (v1.4.0).
+    # - "selectedCurrencies"  → forma REAL de GET /merchant/coins con clave
+    #                           (respuesta autenticada del comercio, v1.4.1):
+    #                           {"selectedCurrencies": ["TRVL", "USDCARC20", …]}.
+    # - "coins"               → tolerante.
+    CURRENCY_LIST_KEYS = ("currencies", "selectedCurrencies", "coins")
+
     @staticmethod
     def _extract_currency_list(data: object, *, source: str) -> list[str]:
-        """Extrae una lista de monedas de las formas OFICIALES verificadas.
+        """Extrae una lista de monedas de las formas REALES de la API.
 
-        - {"currencies": [...]}  — forma oficial (verificada en vivo contra
-          GET /v1/currencies sin clave: responde exactamente así).
-        - ["btc", ...]            — array plano (formas observadas de la API).
-        - {"coins": [...]}        — tolerante.
+        Formas reconocidas:
+        - {"selectedCurrencies": [...]} — GET /merchant/coins autenticado
+          (v1.4.1, respuesta real del comercio; valores en MAYÚSCULAS).
+        - {"currencies": [...]}          — GET /currencies público (verificado
+          en vivo: TODO en minúsculas).
+        - {"coins": [...]}               — tolerante.
+        - ["btc", ...]                   — array plano.
         Los elementos pueden ser strings u objetos {currency|code}.
 
-        Distinción crítica (BUG-04): una lista VACÍA se devuelve tal cual
-        (vacío real); una forma NO reconocida lanza NpError — antes el envoltorio
-        de _request convertía silenciosamente lo desconocido en «lista vacía»
-        y el comercio quedaba sin monedas sin diagnóstico alguno.
+        Normalización de caja: TODO se normaliza a minúsculas — la convención
+        EXCLUSIVA de la API (la lista pública real está 100% en minúsculas y las
+        formas canónicas verificadas en vivo son usdcarc20, usdtarc20, chiparb,
+        asterbsc, okb…). La identificación de la red NO se pierde: la red viaja
+        en el sufijo del identificador (usdCARC20 → usdcarc20 conserva ARC20;
+        usdtOPBNB → usdtopbnb conserva opbnb) y `currency_label` la muestra.
+
+        Distinción crítica (BUG-04/v1.4.1): una lista VACÍA se devuelve tal
+        cual (vacío real del comercio); una forma NO reconocida lanza
+        NpParseError citando las claves recibidas — distinguible del error
+        HTTP/autenticación (NpError con estado) y del error de red. Antes un
+        fallo de interpretación se diagnosticaba como red caída.
         """
         if isinstance(data, dict):
-            items = data.get("currencies")
-            if items is None:
-                items = data.get("coins")
+            items = None
+            for key in NowPaymentsClient.CURRENCY_LIST_KEYS:
+                if data.get(key) is not None:
+                    items = data.get(key)
+                    break
         elif isinstance(data, list):
             items = data
         else:
-            raise NpError(f"{source}: respuesta con forma no reconocida: {str(data)[:120]}")
+            raise NpParseError(
+                f"{source}: respuesta con forma no reconocida (no es objeto ni lista): {str(data)[:120]}"
+            )
         if items is None:
-            raise NpError(f"{source}: objeto sin lista de monedas reconocible: {str(data)[:120]}")
+            keys = ", ".join(sorted(data.keys())) if isinstance(data, dict) else ""
+            raise NpParseError(
+                f"{source}: objeto sin lista de monedas reconocible. Claves recibidas: "
+                f"[{keys or '—'}] — se esperaba una de: "
+                + ", ".join(NowPaymentsClient.CURRENCY_LIST_KEYS)
+            )
         if not isinstance(items, (list, tuple)):
-            raise NpError(
-                f"{source}: «currencies» no es una lista (forma no reconocida): {str(data)[:120]}"
+            raise NpParseError(
+                f"{source}: la lista de monedas no es un array (forma no reconocida): {str(data)[:120]}"
             )
         out: list[str] = []
         for it in items:
             if isinstance(it, str):
-                out.append(it.lower())
+                out.append(it.strip().lower())
             elif isinstance(it, dict):
                 coin = it.get("currency") or it.get("code")
                 if coin:
-                    out.append(str(coin).lower())
+                    out.append(str(coin).strip().lower())
         return out
 
     async def get_merchant_currencies(self) -> NpCurrencies:
@@ -269,12 +299,16 @@ class NowPaymentsClient:
 
         v1.2.0: la ruta oficial es /merchant/coins (la anterior
         /merchant/crypto-currencies responde 404 «Endpoint not found»).
-        Verificado en vivo (v1.4.0): sin clave responde 403 INVALID_API_KEY;
-        la forma oficial documentada es {"currencies": [...]} — pero se
-        toleran también array plano y objetos {currency|code} por elemento.
-        Una lista vacía es un vacío REAL del comercio (las monedas se
-        habilitan en el panel de NOWPayments, Coin settings); cualquier error
-        HTTP o de formato lanza NpError con el estado exacto.
+        Verificado en vivo (v1.4.0): sin clave responde 403 INVALID_API_KEY.
+        v1.4.1 — forma REAL autenticada (respuesta del comercio en producción):
+            {"selectedCurrencies": ["TRVL", "USDCARC20", "CHIPARB", …]}
+        Se reconocen también {"currencies": [...]}, {"coins": [...]} y array
+        plano. Los valores llegan en MAYÚSCULAS y se normalizan a minúsculas
+        (convención canónica de la API, verificada en vivo) sin perder la red
+        del sufijo (USDCARC20 → usdcarc20 → «USDC (ARC20)»).
+        Una lista vacía es un vacío REAL del comercio (las monedas se habilitan
+        en el panel de NOWPayments, Coin settings); un error HTTP (autenticación)
+        lanza NpError con su estado; una forma desconocida lanza NpParseError.
         """
         data = await self._request("GET", "/merchant/coins")
         coins = self._extract_currency_list(data, source="/merchant/coins")

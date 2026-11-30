@@ -2,6 +2,50 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.4.1] — 2026-11-30
+
+Corrección del parser de NOWPayments sobre la respuesta REAL autenticada de
+`GET /merchant/coins` (producción del socio):
+
+    {"selectedCurrencies": ["TRVL", "USDCARC20", "CHIPARB", "USDTOPBNB",
+     "GBSC", "KTABASE", "ASTERBSC", "OKB", "USDTARC20"]}
+
+- **Causa**: el extractor solo reconocía `currencies`/`coins`/array plano;
+  `selectedCurrencies` (la forma real del comercio) producía «objeto sin lista
+  de monedas reconocible» → el comercio quedaba sin monedas.
+- **Parser**: `selectedCurrencies` reconocido junto a las demás formas reales
+  (preferencia oficial: `currencies` > `selectedCurrencies` > `coins`; array
+  plano; objetos {currency|code} por elemento; recorte de espacios).
+- **Normalización de caja sin perder la red**: todo se normaliza a
+  minúsculas — la convención EXCLUSIVA de la API, verificada en vivo contra
+  `GET /v1/currencies` (186 monedas, 100% minúsculas; canónicas confirmadas:
+  usdcarc20, usdtarc20, chiparb, asterbsc, okb). La red del sufijo sobrevive:
+  `USDCARC20` → `usdcarc20` → «USDC (ARC20)»; `USDTOPBNB` → `usdtopbnb` →
+  «USDT (opBNB)». Redes nuevas etiquetadas: ARC20 y opBNB.
+- **Causas de fallo DISTINTAS**: nueva `NpParseError` (la API respondió pero
+  la forma no se entendió — cita las claves recibidas) ≠ error HTTP
+  (401/403 = autenticación/entorno) ≠ error de red ≠ lista realmente vacía.
+  El diagnóstico (`Mantenimiento → Monedas`) clasifica las cinco causas y
+  NUNCA informa «0 monedas» ante un error de lectura: `count` queda `None`
+  (monedas ILEGIBLES, no inexistentes) y la vista lo explicita.
+- **Producto pendiente de verificar**: la causa queda persistida POR PRODUCTO
+  (`meta.cost_verification_error`) y el «Informe de costos» la muestra
+  («⚠️ Error de verificación: …») junto al nombre del producto. Además la
+  verificación reintenta con las consultas oficiales cuando el price door
+  falla: reintento con país/periodo (forma mal clasificada) y, para productos
+  por dirección sin USA a la venta, `GET /products/{id}/options` → primer
+  país disponible → cotización con ese país. Al verificarse, la causa se
+  limpia. Todo de solo lectura (GET).
+- **Verificación del informe completo de costos**: regresión end-to-end del
+  informe (catálogo mock íntegro: verificados con yourCostCents/listCents,
+  variaciones país/periodo del price-list, retirados/aparcados con su estado
+  real, ningún $0.00 inventado) y del script `scripts/costs_report.py
+  --coins` con la lista real (9 monedas, redes identificadas, sin secretos).
+- Controles intactos: sin pagos, pedidos ni cambios de configuración
+  compartida (BotUlp); aprovisionamiento y controles de abuso sin tocar.
+- Suite: **204 passed + 1 skipped** (las 189 anteriores + 15 regresiones
+  nuevas con el JSON real; la omitida sigue siendo la de PostgreSQL real).
+
 ## [1.4.0] — 2026-11-30
 
 Corrección integral de errores comerciales (BUG-01…BUG-06). Documentación

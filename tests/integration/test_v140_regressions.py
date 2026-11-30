@@ -672,7 +672,10 @@ async def test_cliente_np_solo_usa_endpoints_de_lectura_y_factura():
     for method_name in dir(NowPaymentsClient):
         if method_name.startswith("_"):
             continue
-        body = inspect.getsource(getattr(NowPaymentsClient, method_name)).lower()
+        attr = getattr(NowPaymentsClient, method_name)
+        if not callable(attr):
+            continue  # constantes de clase (p. ej. CURRENCY_LIST_KEYS)
+        body = inspect.getsource(attr).lower()
         for word in forbidden:
             assert f'"/{word}' not in body, f"{method_name} toca /{word} (prohibido)"
 

@@ -77,3 +77,17 @@ class NpError(Exception):
     def __init__(self, message: str, status_code: int | None = None):
         self.status_code = status_code
         super().__init__(message)
+
+
+class NpParseError(NpError):
+    """v1.4.1: la respuesta llegó (HTTP 200) pero su FORMA no se entiende.
+
+    Distinción crítica (BUG-04/1.4.1): NO es un error de red ni de
+    autenticación — la API respondió; el JSON no coincide con ninguna forma
+    conocida. Sin esta distinción, un fallo de interpretación se diagnosticaba
+    como «red caída» y el panel llegaba a informar «0 monedas» cuando en
+    realidad había un error de lectura (monedas existentes pero ilegibles).
+    """
+
+    def __init__(self, message: str):
+        super().__init__(message, status_code=None)

@@ -10,6 +10,7 @@ from app.integrations.nowpayments.mock import MockNowPaymentsClient
 from app.integrations.nowpayments.schemas import (
     NpCurrencies,
     NpError,
+    NpParseError,
     NpInvoice,
     NpMinAmount,
     NpPayment,
@@ -23,6 +24,7 @@ __all__ = [
     "verify_ipn_signature",
     "NpCurrencies",
     "NpError",
+    "NpParseError",
     "NpInvoice",
     "NpMinAmount",
     "NpPayment",

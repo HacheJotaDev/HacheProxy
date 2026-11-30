@@ -14,14 +14,34 @@ from app.integrations.nowpayments.ipn import compute_ipn_signature
 from app.integrations.nowpayments.schemas import NpCurrencies, NpError, NpInvoice, NpMinAmount, NpPayment
 
 
+# Respuesta REAL autenticada de GET /merchant/coins (v1.4.1, producción del
+# socio): la clave es «selectedCurrencies» y los valores llegan en MAYÚSCULAS
+# con la red en el sufijo (USDCARC20 → USDC en ARC20, USDTOPBNB → USDT en
+# opBNB…). El parser la normaliza a minúsculas sin perder la red.
+MOCK_SELECTED_CURRENCIES = [
+    "TRVL",
+    "USDCARC20",
+    "CHIPARB",
+    "USDTOPBNB",
+    "GBSC",
+    "KTABASE",
+    "ASTERBSC",
+    "OKB",
+    "USDTARC20",
+]
+
+
 class MockNowPaymentsClient:
     """Misma interfaz que NowPaymentsClient. Estados y montos deterministas."""
 
     # Formas de respuesta de /merchant/coins observadas/verificadas:
-    # "dict"    → {"currencies": [...]} (forma oficial, verificada en vivo)
+    # "selected" → {"selectedCurrencies": [...]} (forma REAL autenticada,
+    #             v1.4.1: valores en MAYÚSCULAS, con redes en el sufijo)
+    # "dict"    → {"currencies": [...]} (forma oficial de /currencies)
     # "bare"    → ["btc", ...] (array plano — antes rompía el parseo)
     # "objects" → [{"currency": "btc"}, ...] (objetos por elemento)
     # "empty"   → {"currencies": []} (vacío REAL del comercio)
+    # "unknown" → forma NO reconocida (NpParseError: ilegible, no vacío)
     # "error"   → HTTP 500 (error de la API, distinto de vacío)
     def __init__(self, ipn_secret: str = "mock-ipn-secret", min_amount: float = 2.0):
         self.ipn_secret = ipn_secret
@@ -163,8 +183,14 @@ class MockNowPaymentsClient:
         return NpMinAmount(min_amount=self.min_amount, currency_from=currency_from, currency_to=currency_to)
 
     async def get_merchant_currencies(self) -> NpCurrencies:
-        """GET /merchant/coins con las formas REALES observadas (BUG-04)."""
+        """GET /merchant/coins con las formas REALES observadas (BUG-04/1.4.1)."""
         coins = ["btc", "eth", "usdtbsc", "usdterc20", "usdtton", "trx", "ltc", "xmr"]
+        if self.merchant_coins_mode == "selected":
+            # Forma REAL autenticada (v1.4.1): mayúsculas + selectedCurrencies.
+            return NpCurrencies(
+                currencies=[c.lower() for c in MOCK_SELECTED_CURRENCIES],
+                raw={"selectedCurrencies": list(MOCK_SELECTED_CURRENCIES)},
+            )
         if self.merchant_coins_mode == "bare":
             return NpCurrencies(currencies=coins, raw={"list": True})
         if self.merchant_coins_mode == "objects":
@@ -174,6 +200,16 @@ class MockNowPaymentsClient:
             )
         if self.merchant_coins_mode == "empty":
             return NpCurrencies(currencies=[], raw={"currencies": []})
+        if self.merchant_coins_mode == "unknown":
+            # Simula lo que hace el cliente REAL ante una forma desconocida:
+            # la API respondió (quizá con monedas), pero no se pudo interpretar.
+            from app.integrations.nowpayments.schemas import NpParseError
+
+            raise NpParseError(
+                "/merchant/coins: objeto sin lista de monedas reconocible. "
+                "Claves recibidas: [monedasHabilitadas] — se esperaba una de: "
+                "currencies, selectedCurrencies, coins"
+            )
         if self.merchant_coins_mode == "error":
             raise NpError("NOWPayments 500 en GET /merchant/coins: error interno", status_code=500)
         return NpCurrencies(currencies=coins, raw={"currencies": coins})

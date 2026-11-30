@@ -403,6 +403,10 @@ async def accept_terms(call: CallbackQuery, callback_data: ConfCB, bundle, user,
         conclusion = {
             "ok": "la pasarela reporta monedas; revisa la lista propia de la tienda",
             "empty_merchant_coins": "NOWPayments responde pero el COMERCIO no tiene monedas habilitadas: actívalas en el panel de NOWPayments (Coin settings)",
+            "merchant_coins_parse_error": (
+                "NOWPayments respondió pero la respuesta no se pudo interpretar "
+                f"({diag['merchant']['error']}) — monedas ilegibles, no necesariamente cero"
+            ),
             "merchant_coins_error": f"GET /merchant/coins falló ({diag['merchant']['error']})",
             "api_unreachable": "la API de NOWPayments no responde (error de red o HTTP)",
         }.get(diag["conclusion"], diag["conclusion"])

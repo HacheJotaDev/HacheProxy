@@ -284,6 +284,13 @@ class MockHProxyClient:
         # v1.4.0: perillas para reproducir fenómenos reales de la API.
         self.hidden_products: set[str] = set()          # retirados del listado (retired)
         self.fail_quote_products: set[str] = set()     # /price falla (coste «pendiente»)
+        # v1.4.1: fallos REALES del price door contra productos por dirección:
+        # fail_quote_countries[pid] = países donde /price responde 400
+        # unknown_country (el país no está a la venta para ese producto);
+        # require_country_products = /price SIN país responde 400
+        # country_required (producto mal clasificado como por-unidad).
+        self.fail_quote_countries: dict[str, set[str]] = {}
+        self.require_country_products: set[str] = set()
 
     async def aclose(self) -> None:  # pragma: no cover — paridad de interfaz
         return None
@@ -331,6 +338,16 @@ class MockHProxyClient:
         product = await self.get_product(product_id)
         if product is None:
             raise ProductUnavailable(f"Producto inexistente en mock: {product_id}", code="product_unavailable")
+        if not country and product_id in self.require_country_products:
+            raise HProxyError(
+                "400 country_required: este producto se cotiza por país y periodo",
+                status_code=400, code="country_required",
+            )
+        if country and country in self.fail_quote_countries.get(product_id, set()):
+            raise HProxyError(
+                f"400 unknown_country: {country} no está a la venta para este producto",
+                status_code=400, code="unknown_country",
+            )
         country = country or "USA"
         period_days = period_days or 30
         unit = self._unit_cost_cents(product_id, country=country, period_days=period_days)

@@ -149,7 +149,8 @@ async def _send_costs_report(call: CallbackQuery, bundle, actor_id: int) -> None
                 + ("" if ln.available else " · AGOTADO")
             )
         if r.error:
-            b.append(f"   ⚠️ {esc(r.error[:100])}")
+            # v1.4.1: el pendiente lleva SU causa (persistida por producto).
+            b.append(f"   ⚠️ Error de verificación: {esc(r.error[:100])}")
         state = r.state or "active"
         avail = "disponible" if r.available else "sin disponibilidad"
         b.append(f"   Estado: {esc(state)} · {avail}")
@@ -743,14 +744,23 @@ async def _render_coins(call: CallbackQuery, bundle) -> None:
     """
     diag = await bundle.payments.diagnose_coins()
     m, pub = diag["merchant"], diag["public"]
+    # v1.4.1: con error de lectura (parse/HTTP/red) NO se muestra un recuento
+    # — las monedas pueden existir pero no haberse podido leer.
     merchant_line = (
         f"· Monedas del comercio (GET /merchant/coins): <b>{m['count']}</b>"
         + (f" — muestra: {esc(', '.join(m['sample']))}" if m["sample"] else "")
         + (f" · forma de la respuesta: {esc(m['shape'])}" if m.get("shape") else "")
     )
-    if m["status"] != "ok":
+    if m["status"] == "parse_error":
         merchant_line = (
-            f"· Monedas del comercio: <b>⛔ {esc(m['status'])}</b> ({esc(m['error'])})"
+            "· Monedas del comercio (GET /merchant/coins): <b>⛔ ILEGIBLES</b> — la API "
+            "respondió, pero la respuesta no se pudo interpretar "
+            f"({esc(m['error'])}). No se informa «0 monedas»: puede haberlas."
+        )
+    elif m["status"] != "ok":
+        merchant_line = (
+            f"· Monedas del comercio: <b>⛔ {esc(m['status'])}</b> ({esc(m['error'])}) — "
+            "recuento desconocido, NO cero."
         )
     pub_line = (
         f"· Monedas generales (GET /currencies, público): {pub['count']} disponibles"
@@ -770,9 +780,15 @@ async def _render_coins(call: CallbackQuery, bundle) -> None:
             "<b>Account → Coin settings (Coins)</b>. Este bot NO cambia ese ajuste "
             "(la cuenta es compartida con otras tiendas)."
         ),
+        "merchant_coins_parse_error": (
+            "⚠️ La API respondió, pero la respuesta no se pudo <b>interpretar</b> "
+            "(formato desconocido). <b>NO</b> significa que el comercio tenga 0 monedas: "
+            "son ilegibles. Reporta la respuesta cruda (sin claves) para adaptar el parser."
+        ),
         "merchant_coins_error": (
             "⚠️ La API general responde, pero la consulta de monedas del comercio "
-            f"falló ({esc(m['error'])}): revisa la clave API y su entorno."
+            f"falló ({esc(m['error'])}): revisa la clave API y su entorno "
+            "(401/403 = clave o entorno equivocado)."
         ),
         "api_unreachable": "⛔ La API de NOWPayments no responde (red o HTTP).",
     }
