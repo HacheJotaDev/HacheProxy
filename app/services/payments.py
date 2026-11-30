@@ -10,6 +10,9 @@ Seguridad financiera:
 - Pagos parciales (se recibió menos de lo esperado) pasan a revisión humana.
 - Solo el proceso que gana la transición atómica is_final=True registra el
   resultado financiero (idempotencia ante concurrencia webhook/conciliador).
+- v1.3.1: sin factura en pre-activación (LIVE_ORDERS_ENABLED=false) ni con
+  saldo del proveedor insuficiente o no verificable: no se cobra lo que no
+  se puede respaldar.
 """
 
 from __future__ import annotations
@@ -75,6 +78,25 @@ class CurrencyRequiredError(PaymentError):
     """
 
 
+class PaymentsDisabledError(PaymentError):
+    """La tienda está en pre-activación: no se aceptan pagos reales.
+
+    v1.3.1: con LIVE_ORDERS_ENABLED=false no se emite ninguna factura. Un
+    pago aceptado sin aprovisionamiento posible obligaría a reembolsar a
+    mano pedido a pedido: mejor no cobrar.
+    """
+
+
+class ProviderBalanceError(PaymentError):
+    """El proveedor no respalda el pedido: saldo insuficiente o no verificable.
+
+    v1.3.1: antes de emitir una factura se consulta el saldo REAL del
+    revendedor en HProxy (y se actualiza la caché del panel). Si no cubre el
+    costo cotizado del pedido — o no se pudo verificar — no se factura:
+    cobrar sin poder aprovisionar solo genera reembolsos.
+    """
+
+
 class PaymentService:
     def __init__(
         self,
@@ -82,6 +104,7 @@ class PaymentService:
         settings: Settings,
         settings_svc: SettingsService,
         np_client,
+        hproxy,
         notifier: Notifier,
         order_service: OrderService,
     ):
@@ -89,6 +112,7 @@ class PaymentService:
         self.settings = settings
         self.svc = settings_svc
         self.np = np_client
+        self.hproxy = hproxy
         self.notifier = notifier
         self.orders = order_service
 
@@ -199,6 +223,50 @@ class PaymentService:
             logger.warning("No se pudieron consultar las monedas del comercio: %s", exc)
             return []
 
+    async def _assert_provider_balance(self, order: Order) -> None:
+        """v1.3.1: el proveedor debe poder respaldar el pedido antes de cobrar.
+
+        Consulta el saldo REAL del revendedor (GET del proveedor; actualiza
+        la caché del panel con el valor verificado) y exige saldo >= costo
+        cotizado del pedido. Saldo insuficiente o no verificable → sin
+        factura: cobrar sin poder aprovisionar solo genera reembolsos. La
+        alerta al admin se deduplica con «provider_block_alerted» (el
+        conciliador la rearma cuando el saldo se recupera).
+        """
+        cost = int(order.cost_quote_cents)
+        try:
+            balance = await self.hproxy.reseller_balance()
+        except Exception as exc:
+            logger.warning("Saldo del proveedor no verificable al facturar: %s", exc)
+            raise ProviderBalanceError(
+                "No se pudo verificar la disponibilidad del proveedor; sin factura."
+            ) from exc
+        await self.svc.set("provider_balance_cents", balance.balance_cents)
+        if balance.balance_cents < cost:
+            await audit.log(
+                self.session, "payment.blocked_provider_balance",
+                actor_type="system", entity_type="order", entity_id=order.id,
+                data={
+                    "number": order.number,
+                    "provider_balance_cents": balance.balance_cents,
+                    "cost_cents": cost,
+                },
+            )
+            if not await self.svc.get("provider_block_alerted", False):
+                await self.svc.set("provider_block_alerted", True)
+                await self.notifier.admin_alert(
+                    f"⛔ VENTA BLOQUEADA: el saldo del proveedor "
+                    f"({fmt_usd(balance.balance_cents)}) no cubre el costo de un pedido "
+                    f"({fmt_usd(cost)}). Recarga el balance para reactivar la venta."
+                )
+            logger.warning(
+                "Factura bloqueada: saldo del proveedor %s < costo %s (pedido %s)",
+                balance.balance_cents, cost, order.number,
+            )
+            raise ProviderBalanceError(
+                f"Saldo del proveedor insuficiente para respaldar el pedido {order.number}."
+            )
+
     async def create_invoice_for_order(self, order: Order, pay_currency: str | None = None) -> Payment:
         """Genera el pago NOWPayments para un pedido awaiting_payment.
 
@@ -212,6 +280,16 @@ class PaymentService:
           webhooks. Sin dominio, una factura alojada jamás revelaría su
           payment_id: GET /invoice/{id} no existe en la API real.
         """
+        # v1.3.1: pre-activación → sin pagos reales. Un pago aceptado sin
+        # aprovisionamiento posible obligaría a reembolsar a mano.
+        if not await self.svc.get_live_orders_enabled():
+            raise PaymentsDisabledError(
+                "La tienda está en pre-activación: los pagos reales no se aceptan "
+                "(LIVE_ORDERS_ENABLED=false)."
+            )
+        # v1.3.1: sin factura si el proveedor no puede respaldar el pedido.
+        await self._assert_provider_balance(order)
+
         total_cents = int(order.total_cents)
         if pay_currency:
             pay_currency = pay_currency.lower()

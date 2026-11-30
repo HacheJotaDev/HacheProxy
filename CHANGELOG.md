@@ -2,6 +2,36 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.3.1] — 2026-11-30
+
+Correcciones para producción: la tienda no cobra lo que no puede respaldar.
+
+- **Sin facturas sin respaldo del proveedor**: antes de emitir cualquier
+  factura se verifica el saldo REAL del revendedor contra HProxy (GET del
+  proveedor; la caché del panel se actualiza con el valor verificado). Si el
+  saldo no cubre el costo cotizado del pedido — o no se pudo verificar — no
+  se genera factura: nada se cobra que no se pueda aprovisionar. Cada bloqueo
+  queda en auditoría (`payment.blocked_provider_balance`) y alerta al admin
+  una sola vez (deduplicada; el conciliador la rearma al recuperarse el
+  saldo). La red de seguridad del 402 en aprovisionamiento (saldo agotado
+  entre factura y pago) sigue intacta: pedido a revisión y alerta.
+- **Pre-activación sin pagos reales**: con `LIVE_ORDERS_ENABLED=false` no se
+  acepta ningún pago. El checkout se corta antes de crear el pedido y el
+  servicio rechaza toda factura aunque se le llame directo (defensa en
+  profundidad). El aviso al cliente es honesto: la tienda aún no acepta
+  pagos (antes prometía que «el pago queda registrado», que ya no ocurre).
+  El catálogo sigue consultable con precios reales y lleva el aviso de
+  pre-activación ya en la pantalla de categorías.
+- **Catálogo comercial sin datos ficticios**: eliminada la etiqueta
+  «Catálogo DEMO» del catálogo de cliente (rama muerta desde v1.3.0: la app
+  ya no arranca en modo simulado); la pantalla muestra solo información
+  real. El etiquetado del proveedor simulado se conserva solo como
+  diagnóstico del panel de administración en el entorno de pruebas.
+- Credenciales, `.env`, claves de cifrado, PostgreSQL y volúmenes: intactos
+  (sin migraciones nuevas en esta versión; `scripts/update.sh` no los toca).
+- Suite: 163 pruebas (4 nuevas de guardas comerciales; el test de saldo
+  insuficiente cubre ahora las dos capas), 1 omitida (PostgreSQL real).
+
 ## [1.3.0] — 2026-11-30
 
 Preparación definitiva para producción: separación total de simuladores.

@@ -63,7 +63,8 @@ class AppContainer:
             session, self.settings, settings_svc, self.hproxy, self.notifier, self.secret_box
         )
         payments = PaymentService(
-            session, self.settings, settings_svc, self.np, self.notifier, orders
+            session, self.settings, settings_svc, self.np, self.hproxy,
+            self.notifier, orders
         )
         return ServiceBundle(
             session=session,

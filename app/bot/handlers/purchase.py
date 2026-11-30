@@ -46,7 +46,14 @@ from app.db.models import Product
 from app.logging_setup import get_logger
 from app.services.orders import LimitsExceeded, OrderError, QuantityError
 from app.services.pricing import BelowMinProfit, PricingError
-from app.services.payments import CurrencyRequiredError, MinAmountError, PaymentAuthError, PaymentError
+from app.services.payments import (
+    CurrencyRequiredError,
+    MinAmountError,
+    PaymentAuthError,
+    PaymentError,
+    PaymentsDisabledError,
+    ProviderBalanceError,
+)
 
 logger = get_logger(__name__)
 
@@ -84,15 +91,18 @@ async def show_categories(call: CallbackQuery, bundle, user, state: FSMContext):
         )
         await call.answer()
         return
-    # v1.2.0: con proveedor simulado, el catálogo es DEMO y no se vende como real
-    demo_note = (
-        "\n\n🧪 <i>Catálogo DEMO (proveedor simulado): nada de aquí se vende en "
-        "producción real.</i>"
-        if bundle.settings.hproxy_api_mode == "mock" else ""
+    # v1.3.1: el gate comercial apagado se anuncia ya en el catálogo (los
+    # precios son reales, pero la tienda aún no acepta pagos). La rama DEMO
+    # del proveedor simulado desapareció con v1.3.0: el arranque comercial
+    # solo es posible en modo live.
+    preactivation = (
+        f"\n\n{texts.LIVE_DISABLED_NOTE}"
+        if not await bundle.settings_svc.get_live_orders_enabled()
+        else ""
     )
     await safe_edit(
         call.message,
-        "<b>🛒 Comprar proxies</b>\n\nElige una categoría:" + demo_note,
+        "<b>🛒 Comprar proxies</b>\n\nElige una categoría:" + preactivation,
         categories_keyboard(categories),
     )
     await call.answer()
@@ -421,6 +431,15 @@ async def _create_order_and_invoice(
 ) -> None:
     from app.services.users import accept_terms as save_acceptance
 
+    # v1.3.1: pre-activación → no se acepta ningún pago real. Se corta ANTES
+    # de crear el pedido: nada queda colgado ni se genera factura alguna.
+    # (El servicio vuelve a rechazarlo: defensa en profundidad.)
+    if not await bundle.settings_svc.get_live_orders_enabled():
+        await state.clear()
+        await safe_edit(call.message, texts.STORE_PREACTIVATION, reply_markup=back_home())
+        await call.answer()
+        return
+
     order = None
     try:
         order, quote = await bundle.orders.create_order(
@@ -504,6 +523,29 @@ async def _create_order_and_invoice(
         await safe_edit(call.message, texts.PAYMENT_GATEWAY_UNAVAILABLE, reply_markup=back_home())
         await call.answer()
         return
+    except PaymentsDisabledError:
+        # v1.3.1: el gate se apagó entre pantalla y confirmación: sin pago,
+        # pedido cancelado (defensa en profundidad del bloqueo de arriba).
+        await _abort_order_after_invoice_failure(
+            bundle, order, user,
+            admin_detail="Pago bloqueado: tienda en pre-activación (LIVE_ORDERS_ENABLED=false).",
+        )
+        await state.clear()
+        await safe_edit(call.message, texts.STORE_PREACTIVATION, reply_markup=back_home())
+        await call.answer()
+        return
+    except ProviderBalanceError as exc:
+        # v1.3.1: el proveedor no respalda el pedido (saldo insuficiente o no
+        # verificable): sin factura, pedido cancelado, nada cobrado.
+        logger.warning("Factura bloqueada por el proveedor: %s", exc)
+        await _abort_order_after_invoice_failure(
+            bundle, order, user,
+            admin_detail=f"Factura bloqueada por saldo/verificación del proveedor: {esc(str(exc))}",
+        )
+        await state.clear()
+        await safe_edit(call.message, texts.PROVIDER_UNAVAILABLE, reply_markup=back_home())
+        await call.answer()
+        return
     except PaymentError as exc:
         # v1.1.1: cualquier otro rechazo de la pasarela sigue la misma regla:
         # ningún pedido queda en awaiting_payment sin factura.
@@ -527,8 +569,9 @@ async def _create_order_and_invoice(
         return
 
     await state.clear()
-    note = f"\n\n{texts.LIVE_DISABLED_NOTE}" if not await bundle.settings_svc.get_live_orders_enabled() else ""
-    text = f"{fmt_order(order)}\n\n{fmt_invoice(payment)}{note}"
+    # v1.3.1: aquí el gate ya solo puede estar activo — con la pre-activación
+    # no se emite factura (ver arriba), así que no hace falta nota posterior.
+    text = f"{fmt_order(order)}\n\n{fmt_invoice(payment)}"
     await safe_edit(call.message, text, invoice_keyboard(order.id, payment.invoice_url))
     await call.answer()
 

@@ -97,6 +97,10 @@ class Reconciler:
             await bundle.settings_svc.set("provider_low_balance_alerted", True)
         elif balance.balance_cents >= threshold and alerted:
             await bundle.settings_svc.set("provider_low_balance_alerted", False)
+            # v1.3.1: el saldo se recuperó — se rearma también la alerta de
+            # ventas bloqueadas por saldo insuficiente (payments.py).
+            if await bundle.settings_svc.get("provider_block_alerted", False):
+                await bundle.settings_svc.set("provider_block_alerted", False)
             await bundle.notifier.admin_alert("✅ Saldo del proveedor restaurado por encima del umbral.")
         return {"ok": True, "balance_cents": balance.balance_cents, "previous": current}
 

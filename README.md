@@ -11,10 +11,11 @@ pagos en criptomonedas vía **NOWPayments**.
 - Idioma: español · Moneda comercial: USD (dinero operado en céntimos enteros)
 
 > **Estado comercial**: la app arranca **solo con integraciones reales**
-> (`HPROXY_API_MODE=live` + claves de HProxy y NOWPayments; v1.3.0). El
-> aprovisionamiento real permanece desactivado (`LIVE_ORDERS_ENABLED=false`)
-> hasta que actives el gate comercial desde el panel (ver "Activación a
-> producción"). Los simuladores viven únicamente en las pruebas automatizadas.
+> (`HPROXY_API_MODE=live` + claves de HProxy y NOWPayments; v1.3.0). Con el
+> gate comercial desactivado (`LIVE_ORDERS_ENABLED=false`, valor por defecto)
+> **no se acepta ningún pago real** ni se emite factura alguna (v1.3.1): solo
+> se venden operaciones respaldadas por saldo verificado del proveedor. Los
+> simuladores viven únicamente en las pruebas automatizadas.
 
 ---
 
@@ -90,7 +91,27 @@ Detalles en `docs/instalacion.md`. Consumo estimado: app ~120 MB + PostgreSQL ~2
 
 ---
 
-## Activación a producción
+## Despliegue con operaciones comerciales desactivadas (recomendado)
+
+Despliegue de la versión con el negocio **cerrado**: los clientes pueden ver
+catálogo y precios reales, pero no se acepta ningún pago hasta que abras
+explícitamente el gate comercial.
+
+```bash
+# En el VPS, dentro del directorio de despliegue (el .env ya configurado):
+sudo bash scripts/update.sh      # git pull + build + migraciones + reinicio
+# No toca .env, credenciales, claves de cifrado ni volúmenes (v1.3.1: sin migraciones nuevas)
+
+# Verificación del arranque (saldo real + catálogo verificado contra el proveedor):
+docker compose logs -f app      # «HProxy: cliente REAL», «Arranque verificado…»
+curl -s http://127.0.0.1:8000/health | python3 -m json.tool
+
+# La tienda queda en pre-activación: cualquier intento de pago se corta con
+# «no se ha creado ningún pedido ni se ha cobrado nada». Nada se factura sin
+# saldo verificado del proveedor (v1.3.1).
+```
+
+## Activación a producción (cuando decidas abrir)
 
 1. `.env` (la actualización de código nunca lo toca): `HPROXY_API_MODE=live`,
    `HPROXY_API_KEY`, `NOWPAYMENTS_API_KEY` (+ `NOWPAYMENTS_SANDBOX=false` para
@@ -101,10 +122,11 @@ Detalles en `docs/instalacion.md`. Consumo estimado: app ~120 MB + PostgreSQL ~2
    respalda queda fuera de venta. Los productos nuevos llegan deshabilitados:
    habilítalos en `/admin → Catálogo`.
 3. Gate comercial: `/admin → Mantenimiento → Aprovisionamiento` (pre-vuelo de
-   solo lectura con tus credenciales). Hasta activarlo, los pagos se registran
-   pero el aprovisionamiento real queda en revisión.
-4. Saldo de revendedor en HProxy: recárgalo desde el panel del proveedor; el bot
-   alerta si baja del umbral configurado.
+   solo lectura con tus credenciales). Solo al activarlo empiezan a aceptarse
+   pagos; hasta entonces el checkout se corta antes de crear cualquier pedido.
+4. Saldo de revendedor en HProxy: recárgalo desde el panel del proveedor; sin
+   saldo que cubra el costo de un pedido, la venta se bloquea (con alerta al
+   admin) en vez de cobrar sin poder aprovisionar.
 
 ---
 
@@ -120,6 +142,7 @@ Detalles en `docs/instalacion.md`. Consumo estimado: app ~120 MB + PostgreSQL ~2
 - Deriva de precio: si el costo vigente supera la tolerancia, el pedido se detiene y pasa a revisión.
 - Libro contable inmutable: correcciones solo con movimientos compensatorios auditados.
 - Gate comercial `LIVE_ORDERS_ENABLED` + alertas de saldo insuficiente del proveedor.
+- v1.3.1: sin factura en pre-activación (gate apagado) ni con saldo del proveedor insuficiente o no verificable: no se cobra lo que no se puede respaldar.
 
 Documentación completa: [`docs/`](docs/).
 

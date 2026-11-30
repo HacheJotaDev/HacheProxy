@@ -182,7 +182,8 @@ def test_avisos_comerciales_sin_referencias_simuladas():
     """
     assert not hasattr(texts, "MOCK_PROVIDER_NOTE")
     assert "Pre-activación" in texts.LIVE_DISABLED_NOTE
-    assert "deshabilitado" in texts.LIVE_DISABLED_NOTE
+    assert "no acepta pagos" in texts.LIVE_DISABLED_NOTE
+    assert "deshabilitadas" in texts.LIVE_DISABLED_NOTE
 
 
 def test_estado_y_formatos_de_pedido_estables():

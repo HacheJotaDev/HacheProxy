@@ -3,7 +3,7 @@
 import pytest
 from sqlalchemy import select
 
-from app.db.models import LedgerEntry, Order, ProviderTransaction
+from app.db.models import LedgerEntry, Order, Payment, ProviderTransaction
 
 
 @pytest.mark.asyncio
@@ -86,15 +86,59 @@ async def test_uncertain_outcome_retry_uses_same_idempotency_key(env):
 
 @pytest.mark.asyncio
 async def test_insufficient_provider_balance(env):
-    from tests.conftest import make_paid_order, make_user, seed_catalog
+    """v1.3.1: saldo agotado → sin factura ANTES de cobrar nada.
+
+    Y si se agota DESPUÉS de emitir la factura (consumido entre medias), la
+    red de seguridad del aprovisionamiento sigue intacta: el 402 manda el
+    pedido a revisión con alerta al admin, sin perder dinero del cliente.
+    """
+    import json
+
+    from app.services.payments import ProviderBalanceError
+    from tests.conftest import make_user, seed_catalog
 
     await seed_catalog(env)
-    env.hp.balance_cents = 0  # saldo agotado
     user = await make_user(env, 520)
-    invoice_id, outcome = await make_paid_order(env, user, quantity=5, enable_live=True)
+
+    # 1) Saldo agotado ya al facturar: no se genera factura alguna.
+    env.hp.balance_cents = 0
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        product = await bundle.catalog.get_by_provider_id("residential-lite")
+        blocked, _ = await bundle.orders.create_order(user, product, 5, terms_version="t")
+        await session.commit()
+        blocked_id = blocked.id
+        with pytest.raises(ProviderBalanceError):
+            await bundle.payments.create_invoice_for_order(blocked)
+        await session.rollback()
+
+    # 2) Factura emitida con saldo suficiente y agotado después: 402 → revisión.
+    env.hp.balance_cents = 50_000
+    env.notifier.admin_messages.clear()
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        product = await bundle.catalog.get_by_provider_id("residential-lite")
+        paid, _ = await bundle.orders.create_order(user, product, 5, terms_version="t")
+        payment = await bundle.payments.create_invoice_for_order(paid)
+        await session.commit()
+        invoice_id = payment.invoice_id
+        paid_id = paid.id
+
+    env.hp.balance_cents = 0  # consumido entre medias, sin pasar por la facturación
+    payload, signature = env.np.build_ipn_payload(invoice_id, "finished")
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        outcome = await bundle.payments.handle_ipn(json.dumps(payload).encode(), signature)
+        await session.commit()
+    assert outcome["status"] == "processed"
 
     async with env.sm() as session:
-        order = (await session.execute(select(Order))).scalar_one()
+        # El pedido bloqueado en facturación no llegó a cobrarse nunca.
+        pay_rows = (
+            await session.execute(select(Payment).where(Payment.order_id == blocked_id))
+        ).scalars().all()
+        assert pay_rows == []
+        order = await session.get(Order, paid_id)
         assert order.status == "review"
         assert "SALDO DEL PROVEEDOR INSUFICIENTE" in (order.review_reason or "").upper()
         assert any("SALDO DEL PROVEEDOR INSUFICIENTE" in m.upper() for m in env.notifier.admin_messages)

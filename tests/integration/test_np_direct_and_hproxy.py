@@ -218,18 +218,31 @@ async def test_cotizacion_live_obligatoria_sin_caida_a_costo_sincronizado(env):
         assert (await session.execute(select(func.count(Order.id)))).scalar_one() == 0
 
 
-async def test_pantallas_distinquen_demo_de_comercial(env, monkeypatch):
-    """Modo mock: catálogo etiquetado DEMO; modo live: sin etiqueta demo."""
+async def test_catalogo_comercial_sin_etiquetas_ficticias(env, monkeypatch):
+    """v1.3.1: el catálogo comercial no lleva etiquetas de datos ficticios.
+
+    El modo simulado quedó fuera de la app (v1.3.0: el arranque se niega sin
+    modo live), así que la pantalla del cliente ya no distingue modos: solo
+    muestra información real. Con el gate apagado, el único aviso es el
+    honesto de pre-activación (pagos no aceptados).
+    """
+    from app.services.settings_service import SettingsService
+
     await seed_catalog(env)
     client = await make_client(env, monkeypatch, 613)
     await client.start()
     await client.press("Comprar proxies")
-    assert "Catálogo DEMO (proveedor simulado)" in client.text()
+    assert "DEMO" not in client.text()
+    assert "simulado" not in client.text()
 
-    env.settings.hproxy_api_mode = "live"
+    # Gate apagado: el catálogo anuncia la pre-activación honesta.
+    async with env.sm() as session:
+        await SettingsService(session, env.settings).set("live_orders_enabled", False)
+        await session.commit()
     await client.press("Menú principal")
     await client.press("Comprar proxies")
-    assert "Catálogo DEMO" not in client.text()
+    assert "Pre-activación" in client.text()
+    assert "no acepta pagos" in client.text()
 
 
 async def test_mantenimiento_etiqueta_saldo_simulado_y_entorno(env, monkeypatch):

@@ -28,6 +28,7 @@ SETTING_KEYS = {
     "nowpayments_enabled_currencies",
     "provider_balance_cents",
     "provider_min_balance_alert_cents",
+    "provider_block_alerted",
     "live_orders_enabled",
     "catalog_auto_sync_hours",
     "terms_version",

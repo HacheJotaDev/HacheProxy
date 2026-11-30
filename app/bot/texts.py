@@ -31,9 +31,23 @@ MENU_TITLE = "<b>Menú principal</b>\n\n¿Qué quieres hacer?"
 # v1.3.0: MOCK_PROVIDER_NOTE se eliminó del entorno comercial — el arranque ya
 # se niega sin integraciones reales, así que el menú no menciona simuladores.
 
+# v1.3.1: con el gate comercial apagado no se aceptan pagos reales (antes el
+# aviso prometía que «el pago queda registrado» — ya no se cobra nada).
 LIVE_DISABLED_NOTE = (
-    "ℹ️ <i>Pre-activación: el pago queda registrado correctamente, pero el "
-    "aprovisionamiento real permanece deshabilitado hasta la apertura comercial.</i>"
+    "ℹ️ <i>Pre-activación: la tienda aún no acepta pagos; las compras están "
+    "deshabilitadas hasta la apertura comercial.</i>"
+)
+
+STORE_PREACTIVATION = (
+    "🛠 <b>Pre-activación</b>\n\n"
+    "La tienda todavía no acepta pagos: no se ha creado ningún pedido ni se ha "
+    "cobrado nada.\n\nPodrás completar tu compra cuando abramos oficialmente."
+)
+
+PROVIDER_UNAVAILABLE = (
+    "⚠️ <b>No hemos podido procesar tu pago ahora mismo.</b>\n\n"
+    "Tu pedido quedó cancelado y no se ha cobrado nada. "
+    "Inténtalo de nuevo en unos minutos."
 )
 
 # ------------------------------------------------------------------ contenido

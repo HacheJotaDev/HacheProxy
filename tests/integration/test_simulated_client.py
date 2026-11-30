@@ -419,8 +419,12 @@ async def test_moneda_de_pago_explicita_y_automatica(env, monkeypatch):
     assert "Factura generada" in client.text()
 
 
-async def test_aviso_de_preActivacion_cuando_live_desactivado(env, monkeypatch):
-    """Con LIVE_ORDERS_ENABLED=false la factura lleva el aviso de pre-activación."""
+async def test_preActivacion_sin_pagos_con_live_desactivado(env, monkeypatch):
+    """v1.3.1: con LIVE_ORDERS_ENABLED=false no se acepta ningún pago real.
+
+    El catálogo se anuncia en pre-activación ya al entrar, y al confirmar la
+    compra NO se crea ningún pedido ni se genera factura alguna.
+    """
     await seed_catalog(env)
     async with env.sm() as session:
         await SettingsService(session, env.settings).set("live_orders_enabled", False)
@@ -429,12 +433,19 @@ async def test_aviso_de_preActivacion_cuando_live_desactivado(env, monkeypatch):
     client = await make_client(env, monkeypatch, 2222)
     await client.start()
     await client.press("Comprar proxies")
+    assert "Pre-activación" in client.text()  # aviso ya en el catálogo
     await client.press("Residencial")
     await client.press("Residencial Lite")
     await client.press("Elegir cantidad")
     await client.press("Cotizar")
     await client.press("Acepto")
     assert "Pre-activación" in client.text()
+    assert "no se ha creado ningún pedido" in client.text()
+    assert "Factura generada" not in client.text()
+
+    # Bloqueo total, no cosmético: ningún pedido quedó en la base de datos.
+    async with env.sm() as session:
+        assert (await session.execute(select(Order))).scalars().first() is None
 
 
 async def test_pedido_pagado_aparece_en_productos_y_historial(env, monkeypatch):

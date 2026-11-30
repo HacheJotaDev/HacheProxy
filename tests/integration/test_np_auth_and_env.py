@@ -276,7 +276,7 @@ async def test_sondeo_de_entornos_recomienda_el_cambio(env, monkeypatch):
         async with env.sm() as session:
             svc = SettingsService(session, env.settings)
             orders = OrderService(session, env.settings, svc, env.hp, env.notifier, env.container.secret_box)
-            service = PaymentService(session, env.settings, svc, np, env.notifier, orders)
+            service = PaymentService(session, env.settings, svc, np, env.hp, env.notifier, orders)
             result = await service.verify_gateway_auth()
         assert result["ok"] is False
         assert result["status"] == "auth_error"
