@@ -2,6 +2,65 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.8.2] — 2026-12-02
+
+**Emojis premium en TODOS los botones (Bot API 9.4) + 3.ª tanda de IDs +
+fuera el «Mobile Proxies» duplicado**, tras el reporte del propietario
+(«haz que hasta los botones tengan sus emojis premium»; «¿por qué salen
+2 Mobile proxies?»).
+
+### Añadido
+- **ICONOS premium en los botones (Bot API 9.4, feb 2026):** la API añadió
+  `icon_custom_emoji_id` a `InlineKeyboardButton` y `KeyboardButton` («custom
+  emoji shown before the text of the button», para bots con propietario
+  Premium). Ahora TODOS los botones del bot — menú, tienda, panel admin,
+  factura, entrega — llevan su icono premium: `btn()` convierte el emoji
+  inicial de la etiqueta en icono (`app/bot/icons.py`) y la etiqueta queda
+  limpia (sin emoji doble). Los botones sin emoji del catálogo («‹ Panel»,
+  «✕ Cancelar», banderas de país, «✓ Cotizar») pasan intactos.
+- **Degradación automática y total:** si la versión de aiogram es anterior a
+  3.25 (campo inexistente) los iconos nacen desactivados; si la API rechaza
+  el icono (propietario sin Premium), el primer rechazo los apaga para el
+  resto del proceso y el markup ya construido se degrada devolviendo cada
+  emoji a su etiqueta — `safe_edit()`/`enviar()` reintentan una vez y el bot
+  jamás queda con una pantalla rota. El manejador global de errores también
+  apaga los iconos ante ese rechazo.
+- **`enviar()` en app/bot/utils.py:** los envíos de pantalla nueva
+  (/start, /help, /cancel, /admin, /updateBot, factura, avisos FSM) pasan a
+  un helper con `pe()` + degradación de iconos (antes `/admin` enviaba su
+  dashboard SIN convertir a premium).
+- **3.ª tanda de IDs premium del propietario:** 🕔 ℹ️ ⌛ ⌨ ⏸ 🌎 💵 🛟 🧱 🧾
+  (y reconfirmados ⏪ ✅ 📄 🗃 🔎), siempre en sus dos variantes (con y sin
+  U+FE0F).
+- **Alias de gemelos visuales:** 🔍→🔎, 🌍→🌎, 🗓️→📅, 🔐→🔒 y 📋→📄 ahora
+  usan el ID premium del par casi idéntico (degradan al glyph original sin
+  premium).
+
+### Corregido
+- **BUG-SYNC-4 — «2 Mobile Proxies» en Productos y precios:** si el proveedor
+  lista dos productos con el MISMO nombre (o el histórico local quedó doble
+  tras un cambio de id), `sync_catalog` ahora fusiona los duplicados: se
+  conserva la mejor fila (activa, disponible, con precio directo o costo
+  verificado) y las demás se retiran con `meta.duplicado_de` (fila conservada:
+  pedidos históricos y claves foráneas intactos). La agrupación es
+  nombre+unidad+forma — el mismo nombre en unidad distinta son productos
+  distintos y no se tocan. El resumen de «🔄 Sincronizar» informa
+  «duplicados fusionados: N (nombres)»; el arreglo limpiará el duplicado ya
+  existente en el primer «Sincronizar» tras actualizar.
+- **ID de 📅 corregido:** el de la 2.ª tanda era erróneo; el propietario
+  confirmó `5967412305338568701`.
+- **`pe()` es IDEMPOTENTE (v1.8.1 latent bug):** llamadas dobles
+  (p. ej. `safe_edit(call.message, pe("…"))` en las pantallas de /updateBot)
+  podían anidar etiquetas `<tg-emoji>` y romper el parseo HTML de Telegram.
+  Ahora los tramos ya convertidos se conservan intactos; además se eliminó
+  el doble `pe()` de esos puntos.
+
+### Cambiado
+- **requirements.txt:** `aiogram>=3.25,<4` — primera versión con el campo
+  `icon_custom_emoji_id` (Bot API 9.4). El Dockerfile y `/updateBot`
+  instalan dependencias de requirements.txt, así que la actualización trae
+  la versión correcta.
+
 ## [1.8.1] — 2026-12-02
 
 **«Sincronizar» ya no borra los precios + 2.ª tanda de emojis premium**,

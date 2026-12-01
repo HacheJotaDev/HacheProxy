@@ -284,6 +284,14 @@ async def catalog_section(call: CallbackQuery, callback_data: AdminCB, bundle, s
             bits.append(f"pendientes: {costs['pending']}")
         if costs.get("failed"):
             bits.append(f"fallos: {costs['failed']}")
+        # v1.8.2 (BUG-SYNC-4): si el proveedor traía nombres repetidos (p. ej.
+        # dos «Mobile Proxies»), la deduplicación los fusiona y se avisa aquí.
+        if sync_result.get("fusionados"):
+            nombres = ", ".join(sync_result.get("duplicados") or [])
+            bits.append(
+                f"duplicados fusionados: {sync_result['fusionados']}"
+                + (f" ({nombres})" if nombres else "")
+            )
         note = (
             f"✅ Sincronizado ahora — catálogo: {sync_result.get('created', 0)} nuevos, "
             f"{sync_result.get('updated', 0)} actualizados · " + " · ".join(bits)

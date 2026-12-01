@@ -16,9 +16,8 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from app.bot import texts
-from app.bot.emojis import pe
 from app.bot.keyboards import MenuCB, main_menu
-from app.bot.utils import esc, safe_edit
+from app.bot.utils import esc, enviar, safe_edit
 
 router = Router(name="start")
 
@@ -46,24 +45,26 @@ async def cmd_start(message: Message, state: FSMContext, bundle, user):
     await state.clear()
     # v1.7.0: la bienvenida sale con EMOJIS PREMIUM (tg-emoji; degradación
     # elegante a emoji normal si el bot aún no tiene nombres en Fragment).
-    await message.answer(pe(_welcome(message, bundle)), reply_markup=_menu(user, bundle))
+    # v1.8.2: `enviar` añade la degradación automática de los iconos premium
+    # de los botones (Bot API 9.4).
+    await enviar(message, _welcome(message, bundle), _menu(user, bundle))
 
 
 @router.message(Command("help"))
 async def cmd_help(message: Message, state: FSMContext, bundle, user):
     """v1.6.2: /help muestra la misma bienvenida breve — sin manual largo."""
     await state.clear()
-    await message.answer(pe(_welcome(message, bundle)), reply_markup=_menu(user, bundle))
+    await enviar(message, _welcome(message, bundle), _menu(user, bundle))
 
 
 @router.message(Command("cancel"))
 async def cmd_cancel(message: Message, state: FSMContext, bundle, user):
     """Salida explícita de cualquier flujo con pasos (también como /cancel)."""
     if await state.get_state() is None:
-        await message.answer(pe("No hay ninguna operación en curso."), reply_markup=_menu(user, bundle))
+        await enviar(message, "No hay ninguna operación en curso.", _menu(user, bundle))
         return
     await state.clear()
-    await message.answer(pe("✕ Operación cancelada."), reply_markup=_menu(user, bundle))
+    await enviar(message, "✕ Operación cancelada.", _menu(user, bundle))
 
 
 @router.callback_query(MenuCB.filter(F.action == "home"))

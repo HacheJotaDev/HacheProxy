@@ -89,7 +89,7 @@ async def test_admin_ajusta_precios_y_recargo_global(env, monkeypatch):
     await admin.press("Recargo global")
     assert "Valor actual: 100 %" in admin.text()
     # Stepper ➕10% → 110 (guardado al instante, sin enviar texto)
-    await admin.press("➕10%")
+    await admin.press_step("10%", "➕")
     assert "Valor actual: 110 %" in admin.text()
 
     from app.services.settings_service import SettingsService
@@ -107,7 +107,7 @@ async def test_admin_ajusta_precios_y_recargo_global(env, monkeypatch):
     await admin.press("‹ Productos y precios")   # catálogo
     await admin.press("Precio automático")       # vista del precio automático
     await admin.press("Comisión")                # editor por botones
-    await admin.press("➕0.1%")
+    await admin.press_step("0.1%", "➕")
     assert "Valor actual: 0.6 %" in admin.text()
 
     # v1.6.4: las reglas por categoría desaparecieron del panel — el control
@@ -143,7 +143,7 @@ async def test_admin_precio_de_venta_directo_por_producto(env, monkeypatch):
     assert f"Tu costo: ${cost / 100:.2f}/{unit}" in admin.text()
     assert f"Precio actual: ${(2 * cost) / 100:.2f}/{unit} (automático: costo + recargo)" in admin.text()
     # v1.7.0: editor por botones — stepper ➕$0.10 → $0.90 exacto
-    await admin.press("➕$0.10")
+    await admin.press_step("$0.10", "➕")
     assert f"Precio actual: ${cost / 100 * 2 + 0.10:.2f}/{unit} (tu precio)" in admin.text()
 
     async with env.sm() as session:

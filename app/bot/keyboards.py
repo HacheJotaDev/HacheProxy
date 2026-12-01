@@ -16,6 +16,10 @@ Reglas de navegación (v1.6.2 — rediseño limpio):
 - v1.6.11: el flujo del cliente es 100% por botones — paquetes de cantidad
   predefinidos y entrega de líneas stateless (modo · país · sesión · cantidad
   viajan en callback_data, sin FSM).
+- v1.8.2: TODOS los botones llevan su EMOJI PREMIUM (Bot API 9.4
+  `icon_custom_emoji_id`): `btn()` convierte el emoji inicial de la etiqueta
+  en icono vía app/bot/icons.py, con degradación automática a emoji Unicode
+  en la etiqueta si la API lo rechaza (propietario sin Premium).
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ from __future__ import annotations
 from aiogram.filters.callback_data import CallbackData
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from app.bot.icons import boton_premium
 from app.services.catalog import CATEGORY_LABELS
 
 
@@ -125,7 +130,11 @@ def kb(rows: list[list[InlineKeyboardButton]]) -> InlineKeyboardMarkup:
 
 
 def btn(text: str, data: str) -> InlineKeyboardButton:
-    return InlineKeyboardButton(text=text, callback_data=data)
+    """Botón de acción (v1.8.2): si la etiqueta empieza con un emoji del
+    catálogo premium, el emoji viaja como ICONO del botón
+    (`icon_custom_emoji_id`, Bot API 9.4) y la etiqueta queda limpia — nunca
+    emoji doble. Degradación automática en app/bot/icons.py."""
+    return boton_premium(text, callback_data=data)
 
 
 def home_btn() -> InlineKeyboardButton:
@@ -163,8 +172,8 @@ def main_menu(is_admin: bool = False, support_username: str = "") -> InlineKeybo
     if support_username:
         from app.bot import texts
 
-        rows[-1].append(InlineKeyboardButton(
-            text=texts.CONTACT_LABEL, url=f"https://t.me/{support_username}"
+        rows[-1].append(boton_premium(
+            texts.CONTACT_LABEL, url=f"https://t.me/{support_username}"
         ))
     if is_admin:
         rows.append([btn("🛠 Panel de administración", AdminCB(section="dash").pack())])
@@ -296,7 +305,7 @@ def invoice_keyboard(order_id: int, pay_url: str | None = None) -> InlineKeyboar
     """
     rows: list[list[InlineKeyboardButton]] = []
     if pay_url:
-        rows.append([InlineKeyboardButton(text="💳 Pagar ahora", url=pay_url)])
+        rows.append([boton_premium("💳 Pagar ahora", url=pay_url)])
     rows.append([
         btn("🔄 Ya pagué", PayCB(action="check", order_id=order_id).pack()),
         btn("🔁 Cambiar plan", PayCB(action="change_plan", order_id=order_id).pack()),
@@ -314,7 +323,7 @@ def order_status_keyboard(
     solo si aún se puede cancelar (esperando pago)."""
     rows: list[list[InlineKeyboardButton]] = []
     if pay_url:
-        rows.append([InlineKeyboardButton(text="💳 Pagar ahora", url=pay_url)])
+        rows.append([boton_premium("💳 Pagar ahora", url=pay_url)])
     rows.append([btn("🔄 Actualizar estado", PayCB(action="check", order_id=order_id).pack())])
     if can_cancel:
         rows.append([btn("❌ Cancelar pago", PayCB(action="cancel", order_id=order_id).pack())])

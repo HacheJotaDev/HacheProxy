@@ -36,8 +36,8 @@ async def test_menu_limpio_tres_acciones_sin_soporte_ni_condiciones(env, monkeyp
     await client.start()
 
     assert _rows(client) == [
-        ["🛒 Comprar proxies", "📦 Mis proxies"],
-        ["📋 Mis pedidos"],
+        ["Comprar proxies", "📦 Mis proxies"],
+        ["Mis pedidos"],
     ], _rows(client)
     assert not client.has_button("Soporte")
     assert not client.has_button("Condiciones")
@@ -64,8 +64,8 @@ async def test_contacto_directo_en_el_menu_cuando_esta_configurado(env, monkeypa
     await client.start()
 
     assert _rows(client) == [
-        ["🛒 Comprar proxies", "📦 Mis proxies"],
-        ["📋 Mis pedidos", "✉️ Contacto"],
+        ["Comprar proxies", "📦 Mis proxies"],
+        ["Mis pedidos", "Contacto"],
     ], _rows(client)
     urls = [b.get("url") for b in client.buttons() if b.get("url")]
     assert urls == ["https://t.me/contacto_demo"], urls

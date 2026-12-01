@@ -15,6 +15,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import Message
 
 from app.bot.emojis import pe
+from app.bot.icons import apagar_iconos, markup_sin_iconos, parece_error_de_icono
 from app.db.models import Order, Product
 from app.money import currency_label, fmt_usd
 from app.services.pricing import Quote
@@ -79,7 +80,8 @@ def box(title: str, items: list[str]) -> str:
 
 
 async def safe_edit(message: Message, text: str, reply_markup=None) -> None:
-    """Edición segura con emojis premium (v1.7.0).
+    """Edición segura con emojis premium (v1.7.0) e ICONOS premium en los
+    botones con degradación automática (v1.8.2).
 
     v1.7.0 (BUG-C): antes CUALQUIER TelegramBadRequest reenviaba la pantalla
     como mensaje nuevo — incluido «message is not modified» (doble clic sobre
@@ -87,18 +89,53 @@ async def safe_edit(message: Message, text: str, reply_markup=None) -> None:
     - «message is not modified» → se ignora en silencio (pantalla idéntica).
     - «message to edit not found» / «no text to edit» → se envía la pantalla
       como mensaje nuevo (el original no es editable).
+    v1.8.2: si la API rechaza el icono premium de un botón (propietario sin
+    Telegram Premium), se apagan los iconos para el resto del proceso y se
+    reintenta UNA vez con los emojis de vuelta en las etiquetas; si también
+    falla, la pantalla viaja como mensaje nuevo (como siempre).
     El texto siempre pasa por pe(): los emojis de la interfaz se envían como
     emojis premium (tg-emoji) con degradación elegante a emoji normal.
     """
+    texto = pe(text)
     try:
-        await message.edit_text(pe(text), reply_markup=reply_markup)
+        await message.edit_text(texto, reply_markup=reply_markup)
+        return
     except TelegramBadRequest as exc:
         lowered = str(exc).lower()
         if "message is not modified" in lowered:
             return
+        if parece_error_de_icono(exc):
+            apagar_iconos()
+            reply_markup = markup_sin_iconos(reply_markup)
+            try:
+                await message.edit_text(texto, reply_markup=reply_markup)
+                return
+            except TelegramBadRequest as reintento:
+                if "message is not modified" in str(reintento).lower():
+                    return
         if reply_markup is not None:
             try:
-                await message.answer(pe(text), reply_markup=reply_markup)
+                await message.answer(texto, reply_markup=reply_markup)
+            except TelegramBadRequest:
+                pass
+
+
+async def enviar(message: Message, text: str, reply_markup=None) -> None:
+    """Envío de un mensaje nuevo con emojis premium + degradación (v1.8.2).
+
+    Equivalente de `safe_edit` para pantallas que se envían como mensaje
+    nuevo (/start, /admin, /updateBot, factura, avisos): aplica pe() al texto
+    y, si la API rechaza el icono premium de un botón, apaga los iconos y
+    reintenta una vez con los emojis de vuelta en las etiquetas.
+    """
+    texto = pe(text)
+    try:
+        await message.answer(texto, reply_markup=reply_markup)
+    except TelegramBadRequest as exc:
+        if parece_error_de_icono(exc):
+            apagar_iconos()
+            try:
+                await message.answer(texto, reply_markup=markup_sin_iconos(reply_markup))
             except TelegramBadRequest:
                 pass
 

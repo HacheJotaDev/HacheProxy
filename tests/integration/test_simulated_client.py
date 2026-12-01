@@ -12,6 +12,7 @@ import asyncio
 
 from sqlalchemy import select
 
+from app.bot.emojis import EMOJIS
 from app.db.models import Order, User
 from app.services import users as users_service
 from app.services.catalog import CatalogService
@@ -49,12 +50,14 @@ async def test_menu_principal_y_pantallas_informativas(env, monkeypatch):
     assert client.has_button("Comprar proxies")
 
     # v1.6.2: menú limpio — 3 acciones del cliente; sin contacto
-    # configurado no aparece el botón «✉️ Contacto».
+    # configurado no aparece el botón «Contacto». v1.8.2: 🛒 y 📋 viajan como
+    # ICONO premium del botón (etiqueta limpia); 📦 aún no tiene ID premium.
     labels = [b.get("text") or "" for b in client.buttons()]
     assert labels == [
-        "🛒 Comprar proxies", "📦 Mis proxies",
-        "📋 Mis pedidos",
+        "Comprar proxies", "📦 Mis proxies",
+        "Mis pedidos",
     ], labels
+    assert client.buttons()[0]["icon_custom_emoji_id"] == EMOJIS["🛒"]
 
     # Sin pantalla de soporte ni de condiciones dentro del bot (v1.6.2).
     assert not client.has_button("Soporte")

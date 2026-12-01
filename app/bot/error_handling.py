@@ -19,9 +19,11 @@ Qué hace este módulo:
 
 from __future__ import annotations
 
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import ErrorEvent, Update
 
 from app.bot import texts
+from app.bot.icons import apagar_iconos, parece_error_de_icono
 from app.logging_setup import get_logger
 from app.services.notifier import Notifier, NullNotifier
 
@@ -35,6 +37,11 @@ def make_error_handler(notifier: Notifier | None = None):
     async def on_error(event: ErrorEvent, **data) -> bool:
         update: Update = event.update
         exc = event.exception
+        # v1.8.2: si el fallo fue el icono premium de un botón (Bot API 9.4,
+        # propietario sin Premium), se apagan para el resto del proceso: la
+        # siguiente pantalla sale ya en texto plano, sin volver a fallar.
+        if isinstance(exc, TelegramBadRequest) and parece_error_de_icono(exc):
+            apagar_iconos()
         logger.error(
             "Error no capturado en un handler del bot: %s: %s",
             type(exc).__name__, exc, exc_info=exc,

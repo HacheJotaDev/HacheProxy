@@ -51,18 +51,18 @@ async def test_updatebot_busca_y_ofrece_instalacion(env, monkeypatch):
     assert f"Versión instalada: v{updater.local_version()}" in admin.text()
     assert "Versión en GitHub: v9.9.9" in admin.text()
     assert "Hay una actualización disponible" in admin.text()
-    assert admin.has_button("⬇️ Instalar v9.9.9")
+    assert admin.has_button("Instalar v9.9.9")
 
     # Confirmación antes de instalar (acción con reinicio)
     await admin.press("Instalar")
     assert "Se instalará" in admin.text()
     assert "Se instalan dependencias" in admin.text()
-    assert admin.has_button("✅ Sí, instalar ahora")
+    assert admin.has_button("Sí, instalar ahora")
 
     # Cancelar vuelve a la pantalla de actualización (NADA se instala)
     await admin.press("Cancelar")
     assert "Actualizar bot" in admin.text()
-    assert not admin.has_button("✅ Sí, instalar ahora")
+    assert not admin.has_button("Sí, instalar ahora")
 
 
 async def test_updatebot_al_dia_y_boton_en_el_dashboard(env, monkeypatch):
@@ -82,7 +82,7 @@ async def test_updatebot_al_dia_y_boton_en_el_dashboard(env, monkeypatch):
 
     # La confirmación de reinicio se puede cancelar sin reiniciar
     await admin.press("Reiniciar bot")
-    assert admin.has_button("🛑 Sí, reiniciar ahora")
+    assert admin.has_button("Sí, reiniciar ahora")
     await admin.press("Cancelar")
     assert "Actualizar bot" in admin.text()
 
@@ -124,7 +124,7 @@ async def test_mis_pedidos_paginado(env, monkeypatch):
     await client.start()
     await client.press("Mis pedidos")
 
-    assert client.has_button("⬇️ Ver más")
+    assert client.has_button("Ver más")
     assert client.has_button(f"Ver estado · {newest}")    # el más nuevo (pág. 1)
     assert not client.has_button(f"Ver estado · {oldest}")  # el más antiguo (pág. 2)
 

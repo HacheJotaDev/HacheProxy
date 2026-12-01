@@ -206,6 +206,26 @@ class TgClient:
         assert button.get("callback_data"), f"El botón «{needle}» no es pulsable: {button}"
         await self.press_data(button["callback_data"])
 
+    async def press_step(self, texto: str, emoji: str) -> None:
+        """v1.8.2: pulsa un stepper cuyo signo (➕/➖) viaja como ICONO premium.
+
+        Con los iconos premium (Bot API 9.4) la etiqueta queda en texto limpio
+        («$0.10», «10%»), así que el mismo texto existe en la fila de resta y
+        en la de suma: hay que buscar por etiqueta + icon_custom_emoji_id.
+        """
+        from app.bot.emojis import EMOJIS
+
+        matches = [
+            b for b in self.buttons()
+            if b.get("text") == texto
+            and (b.get("icon_custom_emoji_id") or "") == EMOJIS[emoji]
+        ]
+        assert matches, (
+            f"No hay ningún botón «{emoji} {texto}» (etiqueta+icono) en la pantalla actual.\n"
+            f"Botones: {[b.get('text') for b in self.buttons()]}"
+        )
+        await self.press_data(matches[0]["callback_data"])
+
     async def press_data(self, data: str) -> None:
         message = self.screen or {
             "message_id": 1, "date": int(time.time()),

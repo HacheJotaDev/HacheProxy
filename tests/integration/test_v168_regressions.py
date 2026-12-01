@@ -392,7 +392,7 @@ async def test_panel_recuperacion_pedido_en_revision(env, monkeypatch):
     await admin.start()
     await admin.send("/admin")
     await admin.press("Alertas")
-    await admin.press("🔍 Pedido")
+    await admin.press("Pedido HJ-")
     await admin.press("Adjuntar payment_id")
     assert "Recuperar pago NOWPayments" in admin.text()
     await admin.send(pid)

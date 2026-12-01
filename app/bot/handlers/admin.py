@@ -55,7 +55,7 @@ from app.bot.keyboards import (
 )
 from app.bot.middlewares import AdminFilter  # noqa: E402
 from app.bot.states import AdminStates
-from app.bot.utils import SEP, box, esc, pe, safe_edit
+from app.bot.utils import SEP, box, esc, enviar, safe_edit
 from app.db.models import Order
 from app.logging_setup import get_logger
 from app.money import fmt_usd
@@ -190,7 +190,7 @@ async def admin_cmd(message: Message, bundle, user, state: FSMContext):
     """/admin abre directamente el dashboard."""
     await state.clear()
     text, markup = await _dashboard(bundle)
-    await message.answer(text, reply_markup=markup)
+    await enviar(message, text, markup)
 
 
 @router.callback_query(AdminCB.filter(F.section == "exit"))
@@ -386,10 +386,11 @@ async def admin_value_input(message: Message, state: FSMContext, bundle, user):
     await state.clear()
 
     if not intent.startswith("np_recover:"):
-        await message.answer(
+        await enviar(
+            message,
             "⌨️ El panel funciona solo con botones: abre la sección que "
             "necesites y ajusta todo desde ahí.",
-            reply_markup=_panel_kb(),
+            _panel_kb(),
         )
         return
 
@@ -406,23 +407,26 @@ async def admin_value_input(message: Message, state: FSMContext, bundle, user):
         if result.get("ok"):
             outcome = result.get("outcome")
             if outcome == "paid":
-                await message.answer(
-                    pe("✅ Pago verificado contra NOWPayments ")
-                    + f"({esc(result.get('status') or 'finished')}). "
+                await enviar(
+                    message,
+                    "✅ Pago verificado contra NOWPayments "
+                    f"({esc(result.get('status') or 'finished')}). "
                     f"El pedido {esc(order.number)} continúa su proceso.",
-                    reply_markup=_panel_kb(),
+                    _panel_kb(),
                 )
             elif outcome == "partial":
-                await message.answer(
-                    pe("⚠️ Pago parcial verificado en el pedido ")
-                    + f"{esc(order.number)}: en revisión.",
-                    reply_markup=_panel_kb(),
+                await enviar(
+                    message,
+                    "⚠️ Pago parcial verificado en el pedido "
+                    f"{esc(order.number)}: en revisión.",
+                    _panel_kb(),
                 )
             else:
-                await message.answer(
-                    pe("ℹ️ Payment_id adjuntado y verificado (estado: ")
-                    + f"{esc(result.get('status') or outcome or '—')}).",
-                    reply_markup=_panel_kb(),
+                await enviar(
+                    message,
+                    "ℹ️ Payment_id adjuntado y verificado (estado: "
+                    f"{esc(result.get('status') or outcome or '—')}).",
+                    _panel_kb(),
                 )
         else:
             reason = result.get("reason")
@@ -432,18 +436,19 @@ async def admin_value_input(message: Message, state: FSMContext, bundle, user):
                 "payment_id_de_otro_registro": "ese payment_id ya está asociado a otro pago local",
                 "sin_factura": "el pedido no tiene factura local",
             }.get(reason, "no se pudo recuperar")
-            await message.answer(
-                pe("⛔ Recuperación rechazada ") + f"({detail}). Nada fue modificado.",
-                reply_markup=_panel_kb(),
+            await enviar(
+                message,
+                "⛔ Recuperación rechazada " + f"({detail}). Nada fue modificado.",
+                _panel_kb(),
             )
         await bundle.session.commit()
     except ValueError as exc:
         await bundle.session.rollback()
-        await message.answer(pe(f"⛔ {esc(str(exc))}"), reply_markup=_panel_kb())
+        await enviar(message, f"⛔ {esc(str(exc))}", _panel_kb())
     except Exception:
         await bundle.session.rollback()
         logger.exception("Fallo aplicando valor de admin")
-        await message.answer(pe("⚠️ Error aplicando el valor. Revisa el log."), reply_markup=_panel_kb())
+        await enviar(message, "⚠️ Error aplicando el valor. Revisa el log.", _panel_kb())
 
 
 # ---------------------------------------------------------------- actualización del bot
@@ -486,10 +491,7 @@ async def cmd_updatebot(message: Message, bundle, state: FSMContext):
     remote = await updater.fetch_remote(bundle.settings)
     local = updater.local_version()
     available = remote.ok and updater.is_newer(remote.version, local)
-    await message.answer(
-        pe(_update_text(remote)),
-        reply_markup=update_keyboard(available, remote.version),
-    )
+    await enviar(message, _update_text(remote), update_keyboard(available, remote.version))
 
 
 @router.callback_query(AdminCB.filter(F.section == "update"))
@@ -519,12 +521,12 @@ async def update_section(call: CallbackQuery, callback_data: AdminCB, bundle, st
         return
     if action == "go":
         await call.answer()
-        await safe_edit(call.message, pe("⏳ Descargando la actualización…\n\nNo cierres el bot: puede tardar hasta dos minutos."))
+        await safe_edit(call.message, "⏳ Descargando la actualización…\n\nNo cierres el bot: puede tardar hasta dos minutos.")
         report = await updater.install(bundle.settings)
         if not report.ok:
             await safe_edit(
                 call.message,
-                pe("⚠️ <b>La actualización falló</b>\n\n") + esc(report.error)
+                "⚠️ <b>La actualización falló</b>\n\n" + esc(report.error)
                 + "\n\nNo se perdió nada: los archivos se restauraron si la copia quedó a medias.",
                 update_keyboard(False, ""),
             )
@@ -536,8 +538,8 @@ async def update_section(call: CallbackQuery, callback_data: AdminCB, bundle, st
         ]
         await safe_edit(
             call.message,
-            pe("✅ <b>Actualización completada</b>\n\n" + "\n".join(detalles)
-               + "\n\n♻️ Reiniciando el bot ahora… estará de vuelta en unos segundos."),
+            "✅ <b>Actualización completada</b>\n\n" + "\n".join(detalles)
+            + "\n\n♻️ Reiniciando el bot ahora… estará de vuelta en unos segundos.",
         )
         await state.clear()
         await asyncio.sleep(2)
@@ -547,14 +549,14 @@ async def update_section(call: CallbackQuery, callback_data: AdminCB, bundle, st
         await call.answer()
         await safe_edit(
             call.message,
-            pe("🛑 <b>Reiniciar el bot</b>\n\nEl proceso se reinicia con el código ya instalado "
-               "(sin actualizar desde GitHub). El bot queda ~10 segundos fuera de línea.\n\n¿Continuar?"),
+            "🛑 <b>Reiniciar el bot</b>\n\nEl proceso se reinicia con el código ya instalado "
+            "(sin actualizar desde GitHub). El bot queda ~10 segundos fuera de línea.\n\n¿Continuar?",
             update_confirm_keyboard(install=False),
         )
         return
     if action == "restart_go":
         await call.answer()
-        await safe_edit(call.message, pe("♻️ Reiniciando el bot… estará de vuelta en unos segundos."))
+        await safe_edit(call.message, "♻️ Reiniciando el bot… estará de vuelta en unos segundos.")
         await state.clear()
         await asyncio.sleep(2)
         updater.restart_process()

@@ -26,11 +26,12 @@ from app.db.models import Order, SupportTicket
 from tests.conftest import seed_catalog
 from tests.integration.tg_client import make_client
 
-# Distribución exacta de la factura (estilo BotUlp).
+# Distribución exacta de la factura (estilo BotUlp). v1.8.2: el emoji inicial
+# de la etiqueta viaja como ICONO premium del botón (icon_custom_emoji_id).
 FACTURA_BUTTONS_HOSTED = [
-    ["💳 Pagar ahora"],
-    ["🔄 Ya pagué", "🔁 Cambiar plan"],
-    ["❌ Cancelar pago"],
+    ["Pagar ahora"],
+    ["Ya pagué", "Cambiar plan"],
+    ["Cancelar pago"],
     ["« Volver al menú"],
 ]
 FACTURA_BUTTONS_DIRECT = FACTURA_BUTTONS_HOSTED[1:]
@@ -163,8 +164,8 @@ async def test_menu_cliente_exacto_y_panel_solo_para_admins(env, monkeypatch):
     client = await make_client(env, monkeypatch, 315)
     await client.start()
     assert _button_rows(client) == [
-        ["🛒 Comprar proxies", "📦 Mis proxies"],
-        ["📋 Mis pedidos"],
+        ["Comprar proxies", "📦 Mis proxies"],
+        ["Mis pedidos"],
     ]
     assert not client.has_button("Panel de administración")
     assert not client.has_button("Mi cuenta")
@@ -186,9 +187,9 @@ async def test_menu_cliente_exacto_y_panel_solo_para_admins(env, monkeypatch):
     assert "Panel de administración" in admin.text()
     await admin.press("Volver al menú del cliente")
     assert _button_rows(admin) == [
-        ["🛒 Comprar proxies", "📦 Mis proxies"],
-        ["📋 Mis pedidos"],
-        ["🛠 Panel de administración"],
+        ["Comprar proxies", "📦 Mis proxies"],
+        ["Mis pedidos"],
+        ["Panel de administración"],
     ]
 
 
@@ -216,9 +217,10 @@ async def test_contacto_directo_en_el_menu(env, monkeypatch):
     await client.start()
 
     labels = [t for row in _button_rows(client) for t in row]
+    # v1.8.2: 🛒 y 📋 viajan como icono premium (etiqueta limpia); 📦 sin ID.
     assert labels == [
-        "🛒 Comprar proxies", "📦 Mis proxies",
-        "📋 Mis pedidos", "✉️ Contacto",
+        "Comprar proxies", "📦 Mis proxies",
+        "Mis pedidos", "Contacto",
     ], labels
     urls = [b.get("url") for b in client.buttons() if b.get("url")]
     assert urls == ["https://t.me/hachesoporte"], urls
@@ -360,8 +362,8 @@ async def test_help_breve_sin_manual(env, monkeypatch):
     assert len(start_text) < 320
     assert "Guía" not in start_text
     assert _button_rows(client) == [
-        ["🛒 Comprar proxies", "📦 Mis proxies"],
-        ["📋 Mis pedidos"],
+        ["Comprar proxies", "📦 Mis proxies"],
+        ["Mis pedidos"],
     ]
 
 

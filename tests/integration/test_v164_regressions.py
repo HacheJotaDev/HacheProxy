@@ -79,7 +79,7 @@ async def test_precio_directo_es_exacto_en_la_cotizacion(env, monkeypatch):
     await admin.press("Productos y precios")
     await admin.press("Residencial Lite")      # ficha (v1.8.0)
     await admin.press("Cambiar precio")         # editor por botones
-    await admin.press("➕$0.10")  # automático $0.80 → $0.90 directo
+    await admin.press_step("$0.10", "➕")  # automático $0.80 → $0.90 directo
 
     client = await make_client(env, monkeypatch, 902)
     await client.start()
@@ -102,9 +102,9 @@ async def test_precio_por_debajo_del_costo_se_marca_y_sigue_siendo_exacto(env, m
     await admin.press("Productos y precios")
     await admin.press("Residencial Lite")      # ficha (v1.8.0)
     await admin.press("Cambiar precio")         # editor por botones
-    await admin.press("➖$0.50")   # $0.80 → $0.30
-    await admin.press("➖$0.10")   # → $0.20
-    await admin.press("➖$0.10")   # → $0.10
+    await admin.press_step("$0.50", "➖")   # $0.80 → $0.30
+    await admin.press_step("$0.10", "➖")   # → $0.20
+    await admin.press_step("$0.10", "➖")   # → $0.10
 
     # La FICHA marca la venta por debajo del costo (v1.8.0).
     await admin.press("‹ Volver al producto")

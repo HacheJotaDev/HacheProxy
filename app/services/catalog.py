@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from datetime import datetime, timezone
 
 from sqlalchemy import func, select
@@ -157,13 +158,67 @@ class CatalogService:
                 row.available = False
                 row.last_synced_at = now
                 updated += 1
+        # v1.8.2 (BUG-SYNC-4): deduplicación por nombre visible. El proveedor
+        # puede listar dos productos con el MISMO nombre (o el histórico local
+        # quedó doble tras un cambio de id del proveedor): la tienda mostraba
+        # «Mobile Proxies» DOS veces — uno pausado y uno activo. Se conserva
+        # la MEJOR fila (activa, disponible, con precio directo/costo
+        # verificado; desempate por id) y las demás se retiran con el motivo
+        # en meta (fila conservada: pedidos históricos intactos). La
+        # agrupación es nombre+unidad+forma: mismo nombre en unidad distinta
+        # SON productos distintos y no se tocan.
+        rows_locales = list((await self.session.execute(select(Product))).scalars())
+        grupos: dict[tuple[str, str, str], list[Product]] = {}
+        for row in rows_locales:
+            if row.state == RETIRED_STATE:
+                continue
+            nombre = " ".join(unicodedata.normalize("NFKC", row.name or "").casefold().split())
+            clave = (nombre, (row.unit or "").strip().casefold(), (row.shape or "").strip().casefold())
+            grupos.setdefault(clave, []).append(row)
+        fusionados = 0
+        nombres_fusionados: list[str] = []
+        for filas in grupos.values():
+            if len(filas) < 2:
+                continue
+            keep = max(filas, key=lambda p: (
+                bool(p.enabled),
+                bool(p.available),
+                p.price_override_cents is not None,
+                p.cost_cents is not None,
+                p.id,
+            ))
+            for dup in filas:
+                if dup is keep:
+                    continue
+                dup.state = RETIRED_STATE
+                dup.available = False
+                dup.enabled = False
+                dup.meta = {**(dup.meta or {}), "duplicado_de": keep.provider_product_id}
+                dup.last_synced_at = now
+                fusionados += 1
+                nombres_fusionados.append(dup.name or dup.provider_product_id)
+        if fusionados:
+            logger.info(
+                "Sincronización fusionó %d producto(s) duplicado(s): %s",
+                fusionados, ", ".join(sorted(set(nombres_fusionados))),
+            )
         await self.session.flush()
         await audit.log(
             self.session, "catalog.synced", actor_type="system",
             entity_type="catalog",
-            data={"created": created, "updated": updated, "remote": len(remote)},
+            data={
+                "created": created, "updated": updated, "remote": len(remote),
+                "merged_duplicates": fusionados,
+            },
         )
-        return {"ok": True, "created": created, "updated": updated, "remote": len(remote)}
+        return {
+            "ok": True,
+            "created": created,
+            "updated": updated,
+            "remote": len(remote),
+            "fusionados": fusionados,
+            "duplicados": sorted(set(nombres_fusionados))[:5],
+        }
 
     # ------------------------------------------------- verificación de costes
 

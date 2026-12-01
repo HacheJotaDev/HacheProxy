@@ -21,7 +21,6 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from app.bot import texts
-from app.bot.emojis import pe
 from app.bot.keyboards import (
     CatCB,
     ConfCB,
@@ -46,7 +45,7 @@ from app.bot.keyboards import (
     quantity_keyboard,
 )
 from app.bot.states import PurchaseStates
-from app.bot.utils import esc, fmt_factura, fmt_order, fmt_product_card, fmt_quote, safe_edit
+from app.bot.utils import esc, enviar, fmt_factura, fmt_order, fmt_product_card, fmt_quote, safe_edit
 from app.db.models import Product
 from app.logging_setup import get_logger
 from app.services.orders import LimitsExceeded, OrderError, QuantityError
@@ -297,13 +296,14 @@ async def quantity_typing_guard(message: Message, state: FSMContext, bundle):
     sel = data.get("sel") or {}
     product = await bundle.catalog.get(int(sel.get("product_id") or 0))
     if product is None or not product.enabled or not product.available:
-        await message.answer(texts.SELECTION_EXPIRED, reply_markup=back_home())
+        await enviar(message, texts.SELECTION_EXPIRED, back_home())
         return
     qty = int(sel.get("qty") or product.min_quantity)
-    await message.answer(
-        pe("⌨️ No hace falta escribir nada: elige la cantidad con los botones "
-           "de abajo 👇"),
-        reply_markup=quantity_keyboard(
+    await enviar(
+        message,
+        "⌨️ No hace falta escribir nada: elige la cantidad con los botones "
+        "de abajo 👇",
+        quantity_keyboard(
             product.id, qty, product.min_quantity, product.max_quantity, product.unit
         ),
     )
@@ -321,12 +321,13 @@ async def quantity_other_guard(message: Message, state: FSMContext, bundle):
     sel = data.get("sel") or {}
     product = await bundle.catalog.get(int(sel.get("product_id") or 0))
     if product is None or not product.enabled or not product.available:
-        await message.answer(texts.SELECTION_EXPIRED, reply_markup=back_home())
+        await enviar(message, texts.SELECTION_EXPIRED, back_home())
         return
     qty = int(sel.get("qty") or product.min_quantity)
-    await message.answer(
-        pe("👆 Elige la cantidad con los botones de abajo 👇"),
-        reply_markup=quantity_keyboard(
+    await enviar(
+        message,
+        "👆 Elige la cantidad con los botones de abajo 👇",
+        quantity_keyboard(
             product.id, qty, product.min_quantity, product.max_quantity, product.unit
         ),
     )
