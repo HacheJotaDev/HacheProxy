@@ -29,9 +29,9 @@ from pathlib import Path
 
 # ------------------------------------------------------------------ catálogo
 # IDs reales de Telegram guardados por el detector de emojis premium del
-# propietario (mismo formato que emojis_premium.json). Duplicados de la
-# lista original (✉️, 💰, 🔒): se mantiene la ÚLTIMA aparición (igual que
-# json.load).
+# propietario (mismo formato que emojis_premium.json). Duplicados de las
+# listas originales (✉️, 💰, 🔒, ✅): se mantiene la ÚLTIMA aparición
+# (igual que json.load) — para 💰 el ID nuevo de la segunda tanda.
 EMOJIS_BASE: dict[str, str] = {
     "❌": "5258318620722733379",
     "👑": "5807868868886009920",
@@ -90,12 +90,40 @@ EMOJIS_BASE: dict[str, str] = {
     "🆓": "5406756500108501710",
     "🏳️": "5994378304751145264",
     "✉️": "5985817223749439505",
-    "💰": "5174808766972953705",
     "🔒": "5832546462478635761",
     "1️⃣": "5418150395509751203",
     "2️⃣": "5416066838154988064",
     "3️⃣": "5415583675809022417",
     "4️⃣": "5415809105757486109",
+    # ── 2.ª tanda del propietario (v1.8.1): símbolos y pictogramas del panel.
+    "⚠️": "5881702736843511327",
+    "⚡️": "5843553939672274145",
+    "⛔️": "5275969776668134187",
+    "✅": "5985596818912712352",
+    "✏️": "5879841310902324730",
+    "➕": "5775937998948404844",
+    "➖": "5276201700607140636",
+    "⏪": "5190811213822471950",
+    "🗺️": "5190525817540618211",
+    "🌐": "5879585266426973039",
+    "👆": "5229077409629752304",
+    "👥": "5258513401784573443",
+    "💱": "5296658449449361176",
+    "💰": "5897958754267174109",
+    "📊": "5931472654660800739",
+    "🔎": "5429571366384842791",
+    "🔢": "5226513232549664618",
+    "📅": "5967382867632722656",
+    "🚦": "5249174313227014606",
+    "🚨": "5474562737948370911",
+    "🚩": "5460755126761312667",
+    "🚫": "5877413297170419326",
+    "🛒": "5190413456901186980",
+    "⛵": "5192691052288453511",
+    "🛠": "5988023995125993550",
+    "🤖": "5985780596268339498",
+    "🏠": "5192818337939238559",
+    "💲": "5190865759907129881",
 }
 
 # Archivo opcional (mismo formato que el detector del propietario:
@@ -105,11 +133,14 @@ EMOJIS_FILE = Path("emojis_premium.json")
 
 def _load_emojis() -> dict[str, str]:
     emojis = dict(EMOJIS_BASE)
-    # Variantes con selector de variación (U+FE0F): muchos clientes envían
-    # «⚙️» aunque la clave sea «⚙». Registrar AMBAS formas evita el símbolo
-    # huérfano tras la etiqueta.
+    # Variantes con selector de variación (U+FE0F), en AMBAS direcciones
+    # (v1.8.1): los clientes escriben «⚙️» aunque la clave sea «⚙» y al
+    # revés («⚡» sin FE0F contra la clave «⚡️»). Registrar las dos formas
+    # de CADA clave evita el emoji normal colgado tras la etiqueta premium.
     for emoji, emoji_id in list(EMOJIS_BASE.items()):
-        if len(emoji) == 1 and "\ufe0f" not in emoji:
+        if "\ufe0f" in emoji:
+            emojis.setdefault(emoji.replace("\ufe0f", ""), emoji_id)
+        else:
             emojis.setdefault(emoji + "\ufe0f", emoji_id)
     if EMOJIS_FILE.exists():
         try:

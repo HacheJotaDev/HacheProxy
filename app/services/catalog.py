@@ -108,16 +108,25 @@ class CatalogService:
                 "shape": rp.shape,
                 "unit": rp.unit,
                 "state": rp.state or "active",
-                "cost_cents": rp.cost_cents,
-                "list_cents": rp.list_cents,
-                "cost_is_final_resale": rp.cost_is_final_resale,
                 "min_quantity": rp.min_quantity,
                 "max_quantity": rp.max_quantity,
                 "available": sellable_state,
-                # Coste verificado solo si el listado lo trajo (objeto «price»).
-                "cost_verified_at": (now if rp.cost_cents is not None else None),
                 "last_synced_at": now,
             }
+            # v1.8.1 (BUG-SYNC-1): el listado GET /products NO publica coste
+            # (tri-state, None = «pendiente»). Antes la sincronización
+            # machacaba cost_cents/list_cents/cost_verified_at con None y
+            # «Sincronizar» borraba TODOS los precios verificados: la tienda
+            # quedaba entera «sin precio». Ahora el coste solo se toca si el
+            # listado lo trajo de verdad; si no, se conserva el verificado
+            # contra el price door (verify_costs) y su sello horario.
+            if rp.cost_cents is not None:
+                fields.update({
+                    "cost_cents": rp.cost_cents,
+                    "list_cents": rp.list_cents,
+                    "cost_is_final_resale": rp.cost_is_final_resale,
+                    "cost_verified_at": now,
+                })
             # v1.4.0 (BUG-02): allowedQuantities (tamaños de pack oficiales) se
             # conservan en meta para el catálogo y el informe de costes.
             allowed = [int(q) for q in (rp.allowed_quantities or [])]

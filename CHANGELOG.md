@@ -2,6 +2,52 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.8.1] — 2026-12-02
+
+**«Sincronizar» ya no borra los precios + 2.ª tanda de emojis premium**,
+tras el reporte del propietario: al pulsar «🔄 Sincronizar» la lista de
+productos quedaba entera «sin precio».
+
+### Corregido
+- **BUG-SYNC-1 — Sincronizar borraba los precios verificados:** el listado
+  `GET /products` de la API NO publica coste (tri-state, `None` = «pendiente»),
+  y `sync_catalog` machacaba `cost_cents`/`list_cents`/`cost_verified_at` con
+  ese `None`: todos los productos quedaban «sin precio» y no vendibles hasta
+  la siguiente verificación. Ahora el coste solo se toca si el listado lo
+  trajo de verdad; si no, se conserva el verificado contra el price door.
+- **BUG-SYNC-2 — El conciliador nunca re-verificaba costos:**
+  `_maybe_verify_costs` llamaba `verify_costs()` SIN el argumento `provider`
+  (TypeError). Cada re-verificación de 12 h abortaba el ciclo completo (con
+  rollback de la conciliación de pagos de ese ciclo). Ahora pasa el cliente
+  del proveedor.
+- **BUG-SYNC-3 — «Sincronizar» no recuperaba los precios:** el botón solo
+  sincronizaba; ahora también RE-VERIFICA los costos contra el price door al
+  instante y muestra el resumen real («✅ Sincronizado ahora — catálogo: N
+  nuevos, M actualizados · costos verificados: K»). Ack inmediato («⏳
+  Sincronizando…») porque la verificación puede tardar; si el price door
+  falla, el catálogo queda sincronizado, los precios guardados intactos y el
+  motivo en pantalla.
+
+### Añadido
+- **2.ª tanda de emojis premium (32 IDs del propietario):** ⚠️ ⚡ ⛔ ✅ ✏️ ➕ ➖
+  ⏪ 🗺️ 🌐 👆 👥 💱 💰 📊 🔎 🔢 📅 🚦 🚨 🚩 🚫 🛒 ⛵ 🛠 🤖 🏠 💲 (y 📄/🗃/🔒 ya
+  existían). El catálogo pasa de 68 a 96 IDs. Duplicados de la lista
+  (✅ ×2, 💰 con ID nuevo): última aparición gana, como `json.load`.
+- **Variantes FE0F en ambas direcciones:** cada clave registra también su
+  forma con/sin selector de variación («⚡» y «⚡️» convierten al MISMO
+  emoji premium; antes solo se cubría una dirección y quedaba el emoji
+  normal colado tras la etiqueta).
+- **Tests de regresión v1.8.1** (`test_v181_regressions.py`): re-sincronizar
+  conserva el coste verificado; el conciliador pasa el proveedor; el botón
+  «Sincronizar» deja los precios visibles y muestra el resumen; los IDs
+  nuevos existen con sus dos variantes FE0F.
+
+### Nota sobre los botones
+Telegram NO admite emojis premium en etiquetas de botones (el API envía el
+texto de los botones sin entidades): los botones siguen usando el emoji
+Unicode estándar y TODOS los textos de pantalla van con `tg-emoji`. Intentar
+meter `<tg-emoji>` en un botón mostraría el HTML literal.
+
 ## [1.8.0] — 2026-12-02
 
 **Dashboard claro, catálogo fácil y fuera credenciales**, tras el feedback

@@ -82,12 +82,13 @@ def _product_list_label(p, sell) -> str:
     return f"✅ {name} · {fmt_usd(sell)}/{p.unit}"
 
 
-async def _render_catalog(call: CallbackQuery, bundle, page: int = 0) -> None:
+async def _render_catalog(call: CallbackQuery, bundle, page: int = 0, sync_note: str = "") -> None:
     """Lista de productos (v1.8.0): UN botón por producto con su precio.
 
     Tocar un producto abre su FICHA (cambiar precio, pausar/activar).
     Solo quedan dos utilidades: «Precio automático» (recargo global) y
-    «Sincronizar» (trae el catálogo y los costos del proveedor).
+    «Sincronizar» (trae el catálogo y re-verifica los costos al instante).
+    `sync_note`: resultado de la última sincronización (v1.8.1).
     No responde el callback (cada handler responde exactamente una vez).
     """
     products, total, total_pages = await bundle.catalog.admin_catalog_page(page, CATALOG_PAGE_SIZE)
@@ -96,6 +97,8 @@ async def _render_catalog(call: CallbackQuery, bundle, page: int = 0) -> None:
         "",
         "Toca un producto para poner su precio o pausar su venta:",
     ]
+    if sync_note:
+        lines += ["", sync_note]
     rows = []
     for p in products:
         sell = await bundle.pricing.unit_price_cents(p)
@@ -249,9 +252,43 @@ async def catalog_section(call: CallbackQuery, callback_data: AdminCB, bundle, s
         await _render_price_editor(call, bundle, product, page)
         return
     if action == "sync":
-        result = await bundle.catalog.sync_catalog(bundle.hproxy, actor_id=call.from_user.id)
-        await call.answer("Sincronizado" if result.get("ok") else "Fallo de sincronización", show_alert=True)
-        await _render_catalog(call, bundle, page=int(arg) if arg.isdigit() else 0)
+        # v1.8.1 (BUG-SYNC-3): «Sincronizar» hacía SOLO sync_catalog, que en
+        # live no trae costes — la lista quedaba entera «sin precio». Ahora:
+        # ack inmediato (la verificación puede tardar unos segundos) →
+        # sincroniza → re-verifica costos contra el price door → re-pinta la
+        # lista con el resumen real. El callback se responde UNA vez.
+        page = int(arg) if arg.isdigit() else 0
+        await call.answer("⏳ Sincronizando catálogo y costos…")
+        sync_result = await bundle.catalog.sync_catalog(bundle.hproxy, actor_id=call.from_user.id)
+        if not sync_result.get("ok"):
+            await _render_catalog(
+                call, bundle, page=page,
+                sync_note=f"⚠️ La sincronización falló: {esc(str(sync_result.get('error') or 'error del proveedor'))[:200]}. Los precios guardados no se tocaron.",
+            )
+            return
+        costs = {"verified": 0, "pending": 0, "failed": 0}
+        try:
+            costs = await bundle.catalog.verify_costs(bundle.hproxy, actor_id=call.from_user.id)
+        except Exception as exc:  # noqa: BLE001 — el catálogo ya quedó sincronizado;
+            # un fallo de red en el price door no debe dejar la pantalla muerta.
+            logger.warning("Verificación de costos falló tras sincronizar: %s", exc)
+            await _render_catalog(
+                call, bundle, page=page,
+                sync_note="⚠️ El catálogo se sincronizó, pero la verificación de costos "
+                          f"falló: {esc(str(exc))[:160]}. Tus precios guardados NO se tocaron; "
+                          "reintenta «Sincronizar» en unos minutos.",
+            )
+            return
+        bits = [f"costos verificados: {costs.get('verified', 0)}"]
+        if costs.get("pending"):
+            bits.append(f"pendientes: {costs['pending']}")
+        if costs.get("failed"):
+            bits.append(f"fallos: {costs['failed']}")
+        note = (
+            f"✅ Sincronizado ahora — catálogo: {sync_result.get('created', 0)} nuevos, "
+            f"{sync_result.get('updated', 0)} actualizados · " + " · ".join(bits)
+        )
+        await _render_catalog(call, bundle, page=page, sync_note=note)
         return
     if action == "page":
         await call.answer()

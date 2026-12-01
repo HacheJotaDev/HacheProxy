@@ -111,7 +111,11 @@ class Reconciler:
         )
         if freshest is not None and (now - freshest).total_seconds() < 12 * 3600:
             return {"ok": True, "skipped": True}
-        result = await bundle.catalog.verify_costs()
+        # v1.8.1 (BUG-SYNC-2): verify_costs exige el proveedor (price door).
+        # Se llamaba sin él: TypeError en cada re-verificación de 12 h, el
+        # ciclo entero abortaba (rollback incluido) y los costos nunca se
+        # refrescaban solos.
+        result = await bundle.catalog.verify_costs(self.container.hproxy)
         return {"ok": True, **{k: result[k] for k in ("verified", "pending", "failed")}}
 
     async def _sync_provider_balance(self, bundle) -> dict:

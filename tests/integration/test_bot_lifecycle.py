@@ -222,10 +222,13 @@ async def test_run_bot_long_polling_con_cliente_simulado(env, fake_telegram, cap
     # v1.6.3: la bienvenida saluda por nombre y va en estilo caja.
     # v1.7.0: la bienvenida viaja con EMOJIS PREMIUM (tg-emoji); sin el
     # marcado, el texto sigue empezando por el saludo.
+    # v1.8.1: «🌐» también es premium ya (2.ª tanda del propietario).
     import re as _re
 
     assert _re.sub(r"<[^>]+>", "", send.text).startswith("👋 Hola")
-    assert "╭───✦ 🌐 HacheProxy" in send.text
+    assert "╭───✦" in send.text
+    assert 'tg-emoji emoji-id="5879585266426973039"' in send.text  # 🌐 premium
+    assert "HacheProxy" in send.text
     assert send.reply_markup is not None
 
 
