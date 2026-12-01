@@ -1,23 +1,32 @@
-"""Panel de administración: acceso, dashboard y sub-pantalla de precios.
+"""Panel de administración: acceso, dashboard, precios por botones y
+actualización del bot (/updateBot).
 
 Protección: filtro AdminFilter (autorización por ID de Telegram) aplicado a
-mensajes Y callbacks de este router. Toda acción queda en audit_logs (el
-registro se ESCRIBE siempre; el visor de auditoría salió del panel en v1.6.5).
+mensajes Y callbacks de este router. Toda acción queda en audit_logs.
 
-v1.1 (auditoría):
-- Las secciones de navegación limpian el estado FSM: antes, un admin a mitad
-  de una entrada de valor que pulsara «Panel» dejaba el estado colgado y su
-  siguiente texto se aplicaba como ajuste (BUG-108/115).
-- La entrada de valores responde UN solo mensaje con teclado (antes se
-  enviaban dos mensajes y siempre el mismo panel genérico) y hace rollback
-  de la sesión si el valor no se pudo aplicar (BUG-115).
-- El botón de recargo por producto ya funciona: la versión 1.0.2 usaba
-  `state` sin declararlo en la firma → NameError (BUG-101).
+v1.7.0 — TODO POR BOTONES:
+- Los cuatro ajustes del precio automático (recargo global, comisión,
+  beneficio mínimo, suelo de precio) se cambian con steppers y presets:
+  cada toque se guarda al instante y re-renderiza el editor. Se elimina el
+  flujo FSM «Envía el recargo global en %»: el panel ya no pide teclear
+  NADA (BUG-F).
+- /updateBot: buscar/instalar/reiniciar el bot desde GitHub, por botones y
+  con confirmación (secciones «update»: check/install/go/restart/restart_go).
+- El dashboard muestra la versión instalada y lleva el botón «♻️ Actualizar».
+- La entrada FSM queda reducida a la recuperación de payment_id de
+  NOWPayments (única pieza que REQUIERE un dato que solo existe en el panel
+  externo de la pasarela; ver admin_ops.py).
+
+v1.1 (auditoría) — conserva:
+- Navegación limpia el estado FSM; rollback si una entrada no se aplicó.
+- El handler FSM declara `state: FSMContext` (BUG-101/102, BUG-108/115).
 """
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
 from aiogram import F, Router
 from aiogram.filters import Command
@@ -25,21 +34,29 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from sqlalchemy import func, select
 
-from app.bot.keyboards import AdminCB, btn, kb
+from app.bot import texts
+from app.bot.keyboards import (
+    PRICING_EDITORS,
+    AdminCB,
+    _fmt_pricing_value,
+    btn,
+    kb,
+    pricing_editor_keyboard,
+    update_confirm_keyboard,
+    update_keyboard,
+)
+from app.bot.middlewares import AdminFilter  # noqa: E402
 from app.bot.states import AdminStates
-from app.bot.utils import SEP, box, esc, safe_edit
-from app.db.models import Order, User
+from app.bot.utils import SEP, box, esc, pe, safe_edit
+from app.db.models import Order
 from app.logging_setup import get_logger
-from app.money import fmt_usd, parse_percent, parse_usd_amount
+from app.money import fmt_usd
 from app.services import abuse as abuse_service
 from app.services import audit, ledger
 from app.services import support as support_service
-from app.services import users as users_service
-from app.services.settings_service import SettingsService
+from app.services import updater
 
 logger = get_logger(__name__)
-
-from app.bot.middlewares import AdminFilter  # noqa: E402
 
 router = Router(name="admin")
 router.message.filter(AdminFilter())
@@ -47,11 +64,9 @@ router.callback_query.filter(AdminFilter())
 
 
 def _admin_kb(pending: int = 0, live: bool = False) -> InlineKeyboardMarkup:
-    """v1.6.5: panel limpio — tres secciones (Alertas, Productos y precios,
-    Clientes) y los dos controles de sistema directos en el dashboard:
-    el interruptor de aprovisionamiento real y la prueba de credenciales.
-    Exportar, Mantenimiento y Auditoría desaparecieron del panel (el
-    diagnóstico de monedas vive en scripts/costs_report.py --coins)."""
+    """v1.7.0: panel limpio con actualización integrada — tres secciones
+    (Alertas, Productos y precios, Clientes), controles de sistema en el
+    dashboard, «♻️ Actualizar bot» y salida al menú del cliente."""
     alerts = f"🚨 Alertas · {pending}" if pending else "🚨 Alertas"
     return kb([
         [btn(alerts, AdminCB(section="incidents").pack()),
@@ -60,20 +75,18 @@ def _admin_kb(pending: int = 0, live: bool = False) -> InlineKeyboardMarkup:
         [btn("🔁 Aprovisionamiento: " + ("ON → OFF" if live else "OFF → ON"),
              AdminCB(section="system", action="toggle_live").pack()),
          btn("🔐 Credenciales", AdminCB(section="system", action="test_auth").pack())],
+        [btn("♻️ Actualizar bot", AdminCB(section="update", action="check").pack())],
         [btn("« Volver al menú del cliente", AdminCB(section="exit").pack())],
     ])
 
 
 def _panel_kb() -> InlineKeyboardMarkup:
-    """Retorno al panel (dashboard) desde los flujos de entrada de datos."""
+    """Retorno al panel (dashboard) desde los flujos de datos."""
     return kb([[btn("🛠 Volver al panel", AdminCB(section="dash").pack())]])
 
 
 async def _dashboard(bundle) -> tuple[str, InlineKeyboardMarkup]:
-    """v1.6.5: dashboard-tarjeta — resumen del negocio, estado y pendiente,
-    con todas las secciones a un clic. Con Mantenimiento fuera, lo que
-    cambia decisiones (modo simulado/comercial del proveedor) vuelve aquí;
-    el detalle de la pasarela vive en «Credenciales»."""
+    """v1.7.0: dashboard-tarjeta con la versión instalada visible."""
     session = bundle.session
     now = datetime.now(timezone.utc)
     today = now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -111,6 +124,7 @@ async def _dashboard(bundle) -> tuple[str, InlineKeyboardMarkup]:
     ])
     mock_provider = bundle.settings.hproxy_api_mode == "mock"
     estado = box("🚦 Estado", [
+        f"Versión instalada: v{updater.local_version()}",
         f"Aprovisionamiento real: {'✅ ON' if live else '⛔ OFF'}",
         f"Modo proveedor: {'SIMULADO (catálogo DEMO)' if mock_provider else 'live (comercial)'}",
         f"Saldo proveedor: {fmt_usd(balance) if balance is not None else '—'} (umbral {fmt_usd(threshold)})",
@@ -129,8 +143,7 @@ async def _dashboard(bundle) -> tuple[str, InlineKeyboardMarkup]:
 
 @router.message(Command("admin"))
 async def admin_cmd(message: Message, bundle, user, state: FSMContext):
-    """v1.6.3: /admin abre directamente el dashboard — la pantalla-título
-    anterior solo repetía los nombres de los botones que están debajo."""
+    """/admin abre directamente el dashboard."""
     await state.clear()
     text, markup = await _dashboard(bundle)
     await message.answer(text, reply_markup=markup)
@@ -141,11 +154,9 @@ async def admin_exit(call: CallbackQuery, bundle, user, state: FSMContext):
     from app.bot.keyboards import main_menu
 
     await state.clear()
-    # Misma pantalla de menú que «Menú principal» del cliente: una sola
-    # representación del menú en todo el bot (v1.6.2: con contacto directo).
     username = (bundle.settings.support_username or "").strip().lstrip("@")
     await safe_edit(
-        call.message, "Menú principal",
+        call.message, texts.MENU_TITLE,
         main_menu(user.role == "admin", support_username=username),
     )
     await call.answer()
@@ -162,12 +173,20 @@ async def admin_dashboard(call: CallbackQuery, bundle, state: FSMContext):
     await call.answer()
 
 
-# ---------------------------------------------------------------- precios
+# ---------------------------------------------------------------- precios (por botones)
 
 
 @router.callback_query(AdminCB.filter(F.section == "pricing"))
 async def pricing_section(call: CallbackQuery, callback_data: AdminCB, bundle, state: FSMContext):
+    """Ajustes del precio automático SIN teclear (v1.7.0).
+
+    - action "edit" (arg=key)  → abre el editor del ajuste.
+    - action "adj" (arg=key.token) → aplica el paso/preset y guarda al
+      instante; re-renderiza el mismo editor.
+    - action "toggle_fees"     → interruptor de comisiones incluidas.
+    """
     action = callback_data.action or ""
+    arg = callback_data.arg or ""
     if action == "toggle_fees":
         current = await bundle.settings_svc.get_include_fees()
         await bundle.settings_svc.set("include_fees_in_price", not current, updated_by=call.from_user.id)
@@ -176,18 +195,30 @@ async def pricing_section(call: CallbackQuery, callback_data: AdminCB, bundle, s
         await call.answer("Actualizado")
         await _render_pricing(call, bundle)
         return
-    if action == "set":
-        key = callback_data.arg
-        prompts = {
-            "global_markup": "Envía el recargo global en % (ej. 100):",
-            "fee_percent": "Envía la comisión estimada en % (ej. 0.5):",
-            "min_profit": "Envía el beneficio mínimo en USD (ej. 0.50):",
-            "price_floor": "Envía el suelo de precio en USD (ej. 1.00):",
-        }
-        await state.update_data(intent=f"setting:{key}")
-        await state.set_state(AdminStates.waiting_value)
-        await safe_edit(call.message, prompts.get(key, "Envía el valor:"), reply_markup=_cancel_kb())
+    if action == "edit":
+        key = arg
+        if key not in PRICING_EDITORS:
+            await call.answer("Ajuste desconocido", show_alert=True)
+            return
         await call.answer()
+        await _render_pricing_editor(call, bundle, key)
+        return
+    if action == "adj":
+        key, sep, token = arg.partition(".")
+        if not sep or key not in PRICING_EDITORS or not token:
+            await call.answer("Ajuste no válido", show_alert=True)
+            return
+        new_value, clamped = await _apply_pricing_token(
+            bundle, key, token, call.from_user.id,
+        )
+        if new_value is None:
+            await call.answer("Valor fuera de rango", show_alert=True)
+            return
+        await call.answer(
+            ("Límite alcanzado: " if clamped else "Guardado: ")
+            + _fmt_pricing_value(key, new_value),
+        )
+        await _render_pricing_editor(call, bundle, key)
         return
     # Vista principal de la sección (navegación: limpia flujos previos)
     await state.clear()
@@ -195,12 +226,23 @@ async def pricing_section(call: CallbackQuery, callback_data: AdminCB, bundle, s
     await call.answer()
 
 
-async def _render_pricing(call: CallbackQuery, bundle) -> None:
-    """Pinta la sub-pantalla de precio automático (v1.6.5: ya no es una
-    sección propia del panel — se abre desde «Productos y precios»).
+async def _pricing_value(bundle, key: str):
+    cfg = PRICING_EDITORS[key]
+    if key == "global_markup":
+        return await bundle.settings_svc.get_markup_percent()
+    if key == "fee_percent":
+        return await bundle.settings_svc.get_fee_percent()
+    if key == "min_profit":
+        return await bundle.settings_svc.get_min_profit_cents()
+    if key == "price_floor":
+        return await bundle.settings_svc.get_price_floor_cents()
+    raise ValueError(f"Editor desconocido: {cfg['title']}")
 
-    El control es simple: UN recargo global para los productos sin precio
-    directo y precio directo por producto en la lista de arriba."""
+
+async def _render_pricing(call: CallbackQuery, bundle) -> None:
+    """Vista del precio automático: UN recargo global para los productos sin
+    precio directo y precio directo por producto en la lista de arriba.
+    v1.7.0: los ✏️ abren editores por botones (steppers + presets)."""
     global_markup = await bundle.settings_svc.get_markup_percent()
     fee = await bundle.settings_svc.get_fee_percent()
     include_fees = await bundle.settings_svc.get_include_fees()
@@ -217,13 +259,13 @@ async def _render_pricing(call: CallbackQuery, bundle) -> None:
         ])
         + "\n\n<i>Sin precio directo, cada producto se vende a costo + recargo "
         "global. El precio directo se fija por producto, arriba en "
-        "«Productos y precios».</i>"
+        "«Productos y precios». Todo se ajusta con botones: nada de teclear.</i>"
     )
     rows = [
-        [btn("✏️ Recargo global", AdminCB(section="pricing", action="set", arg="global_markup").pack()),
-         btn("✏️ Comisión %", AdminCB(section="pricing", action="set", arg="fee_percent").pack())],
-        [btn("✏️ Beneficio mínimo", AdminCB(section="pricing", action="set", arg="min_profit").pack()),
-         btn("✏️ Suelo de precio", AdminCB(section="pricing", action="set", arg="price_floor").pack())],
+        [btn("✏️ Recargo global", AdminCB(section="pricing", action="edit", arg="global_markup").pack()),
+         btn("✏️ Comisión %", AdminCB(section="pricing", action="edit", arg="fee_percent").pack())],
+        [btn("✏️ Beneficio mínimo", AdminCB(section="pricing", action="edit", arg="min_profit").pack()),
+         btn("✏️ Suelo de precio", AdminCB(section="pricing", action="edit", arg="price_floor").pack())],
         [btn("🔁 Incluir comisiones: " + ("sí → no" if include_fees else "no → sí"),
              AdminCB(section="pricing", action="toggle_fees").pack())],
         [btn("‹ Productos", AdminCB(section="catalog").pack())],
@@ -231,145 +273,248 @@ async def _render_pricing(call: CallbackQuery, bundle) -> None:
     await safe_edit(call.message, text, kb(rows))
 
 
-def _cancel_kb() -> InlineKeyboardMarkup:
-    """Cancelación para los flujos de entrada de datos del panel."""
-    return kb([[btn("✕ Cancelar", AdminCB(section="dash").pack())]])
+async def _render_pricing_editor(call: CallbackQuery, bundle, key: str) -> None:
+    """Editor de un ajuste: valor actual + hint + steppers/presets."""
+    cfg = PRICING_EDITORS[key]
+    current = await _pricing_value(bundle, key)
+    text = (
+        box(cfg["title"], [
+            f"Valor actual: {_fmt_pricing_value(key, current)}",
+            f"Rango permitido: {_fmt_pricing_value(key, cfg['min'])} – "
+            f"{_fmt_pricing_value(key, cfg['max'])}",
+            f"Para qué sirve: {cfg['hint']}",
+        ])
+        + "\n\n<i>Cada toque en los botones se guarda al instante.</i>"
+    )
+    await safe_edit(call.message, text, pricing_editor_keyboard(key, current))
 
 
-# ---------------------------------------------------------------- FSM de valores (compartido con admin_ops)
+async def _apply_pricing_token(bundle, key: str, token: str, admin_id: int):
+    """Aplica un paso ("p10"/"m25") o preset ("v75"/"v150") y guarda.
+
+    Devuelve (nuevo_valor, clamped) o (None, False) si el token es inválido.
+    """
+    cfg = PRICING_EDITORS[key]
+    current = await _pricing_value(bundle, key)
+    current_dec = Decimal(str(current))
+    lo, hi = Decimal(str(cfg["min"])), Decimal(str(cfg["max"]))
+    clamped = False
+    try:
+        if token.startswith("v") and len(token) > 1:
+            new = Decimal(token[1:])
+        elif token[0:1] in {"p", "m"} and len(token) > 1:
+            delta = Decimal(token[1:])
+            new = current_dec + delta if token[0] == "p" else current_dec - delta
+        else:
+            return None, False
+    except Exception:  # noqa: BLE001 — token fabricado o corrupto: nada se guarda
+        return None, False
+    if new < lo:
+        new, clamped = lo, True
+    elif new > hi:
+        new, clamped = hi, True
+    if cfg["is_cents"]:
+        new_val = int(new.to_integral_value())
+        await bundle.settings_svc.set(cfg["setting"], new_val, updated_by=admin_id)
+    else:
+        new_val = new.normalize()
+        # format(…, "f") evita la notación científica (1.1E+2) al guardar:
+        # el ajuste debe leerse igual en el panel y en el motor de precios.
+        await bundle.settings_svc.set(cfg["setting"], format(new_val, "f"), updated_by=admin_id)
+    await audit.log(bundle.session, f"setting.{key}", actor_type="admin", actor_id=admin_id,
+                    entity_type="setting", data={"value": str(new_val)})
+    await bundle.session.commit()
+    return new_val, clamped
+
+
+# ---------------------------------------------------------------- FSM de valores (solo np_recover)
 
 
 @router.message(AdminStates.waiting_value, F.text)
 async def admin_value_input(message: Message, state: FSMContext, bundle, user):
+    """v1.7.0: el panel ya no pide teclear valores. La ÚNICA entrada FSM que
+    queda es la recuperación de payment_id de NOWPayments (el dato solo
+    existe en el panel externo de la pasarela: no hay botón posible)."""
     data = await state.get_data()
     intent = data.get("intent") or ""
     text = (message.text or "").strip()
     admin_id = user.telegram_id
     await state.clear()
 
+    if not intent.startswith("np_recover:"):
+        await message.answer(
+            "⌨️ El panel funciona solo con botones: abre la sección que "
+            "necesites y ajusta todo desde ahí.",
+            reply_markup=_panel_kb(),
+        )
+        return
+
     try:
-        if intent.startswith("setting:"):
-            await _apply_setting(bundle, intent.split(":", 1)[1], text, admin_id)
-            await message.answer(f"✅ Valor actualizado: <b>{esc(text)}</b>", reply_markup=_panel_kb())
-        elif intent.startswith("product_price:"):
-            # v1.6.4: precio de venta DIRECTO por producto — exacto.
-            pid = int(intent.split(":", 1)[1])
-            if text.lower() in {"none", "quitar", "-"}:
-                cents = None
-            else:
-                cents = parse_usd_amount(text)
-                if cents is None or cents <= 0:
-                    raise ValueError("Importe no válido (envía un precio mayor que 0)")
-            await bundle.catalog.set_price_override(pid, cents, actor_id=admin_id)
-            await message.answer(
-                "✅ Precio de venta del producto #{pid} = "
-                + (f"{fmt_usd(cents)}/unidad (tu precio)" if cents is not None
-                   else "automático (costo + recargo global)"),
-                reply_markup=_panel_kb(),
-            )
-        elif intent.startswith("suspend:"):
-            uid = int(intent.split(":", 1)[1])
-            target = await bundle.session.get(User, uid)
-            if target is None:
-                raise ValueError("Usuario no encontrado")
-            await users_service.suspend(bundle.session, target, text, actor_id=admin_id)
-            await bundle.notifier.user_message(
-                target.telegram_id, f"⛔ Tu cuenta fue suspendida. Motivo: {esc(text)}"
-            )
-            await message.answer(
-                f"✅ Usuario <code>{target.telegram_id}</code> suspendido.", reply_markup=_panel_kb()
-            )
-        elif intent.startswith("ticket_reply:"):
-            tid = int(intent.split(":", 1)[1])
-            ticket = await support_service.reply_ticket(bundle.session, tid, text, admin_id)
-            if ticket:
-                target = await bundle.session.get(User, ticket.user_id)
-                if target:
-                    await bundle.notifier.user_message(
-                        target.telegram_id,
-                        f"🛟 Respuesta a tu ticket #{ticket.id}:\n\n{esc(text[:1500])}",
-                    )
-            await message.answer(f"✅ Respuesta enviada al ticket #{tid}.", reply_markup=_panel_kb())
-        elif intent.startswith("abuse_resolve:"):
-            rid = int(intent.split(":", 1)[1])
-            await abuse_service.resolve_report(bundle.session, rid, text, admin_id)
-            await message.answer(f"✅ Reporte #{rid} cerrado.", reply_markup=_panel_kb())
-        elif intent.startswith("np_recover:"):
-            # v1.6.7: recuperación de facturas históricas con el payment_id
-            # auténtico. Se verifica contra la API de NOWPayments (solo API
-            # key) y se exige asociación con la factura/pedido local antes de
-            # aplicarse: nunca se cuenta un pago ajeno ni se fuerza la base.
-            oid = int(intent.split(":", 1)[1])
-            order = await bundle.session.get(Order, oid)
-            if order is None:
-                raise ValueError("Pedido no encontrado")
-            result = await bundle.payments.recover_order_payment(order, text, actor_id=admin_id)
-            if result.get("ok"):
-                outcome = result.get("outcome")
-                if outcome == "paid":
-                    await message.answer(
-                        f"✅ Pago verificado contra NOWPayments ({esc(result.get('status') or 'finished')}). "
-                        f"El pedido {esc(order.number)} continúa su proceso.",
-                        reply_markup=_panel_kb(),
-                    )
-                elif outcome == "partial":
-                    await message.answer(
-                        f"⚠️ Pago parcial verificado en el pedido {esc(order.number)}: en revisión.",
-                        reply_markup=_panel_kb(),
-                    )
-                else:
-                    await message.answer(
-                        f"ℹ️ Payment_id adjuntado y verificado (estado: "
-                        f"{esc(result.get('status') or outcome or '—')}).",
-                        reply_markup=_panel_kb(),
-                    )
-            else:
-                reason = result.get("reason")
-                detail = {
-                    "verificacion_fallida": "la API de NOWPayments no devolvió ese pago",
-                    "no_asociado": "el pago existe pero NO pertenece a esta factura/pedido",
-                    "payment_id_de_otro_registro": "ese payment_id ya está asociado a otro pago local",
-                    "sin_factura": "el pedido no tiene factura local",
-                }.get(reason, "no se pudo recuperar")
+        oid = int(intent.split(":", 1)[1])
+        order = await bundle.session.get(Order, oid)
+        if order is None:
+            raise ValueError("Pedido no encontrado")
+        # v1.6.7: recuperación de facturas históricas con el payment_id
+        # auténtico. Se verifica contra la API de NOWPayments (solo API
+        # key) y se exige asociación con la factura/pedido local antes de
+        # aplicarse: nunca se cuenta un pago ajeno ni se fuerza la base.
+        result = await bundle.payments.recover_order_payment(order, text, actor_id=admin_id)
+        if result.get("ok"):
+            outcome = result.get("outcome")
+            if outcome == "paid":
                 await message.answer(
-                    f"⛔ Recuperación rechazada ({detail}). Nada fue modificado.",
+                    pe("✅ Pago verificado contra NOWPayments ")
+                    + f"({esc(result.get('status') or 'finished')}). "
+                    f"El pedido {esc(order.number)} continúa su proceso.",
+                    reply_markup=_panel_kb(),
+                )
+            elif outcome == "partial":
+                await message.answer(
+                    pe("⚠️ Pago parcial verificado en el pedido ")
+                    + f"{esc(order.number)}: en revisión.",
+                    reply_markup=_panel_kb(),
+                )
+            else:
+                await message.answer(
+                    pe("ℹ️ Payment_id adjuntado y verificado (estado: ")
+                    + f"{esc(result.get('status') or outcome or '—')}).",
                     reply_markup=_panel_kb(),
                 )
         else:
-            await message.answer("Entrada no reconocida. Vuelve a abrir el panel.", reply_markup=_panel_kb())
+            reason = result.get("reason")
+            detail = {
+                "verificacion_fallida": "la API de NOWPayments no devolvió ese pago",
+                "no_asociado": "el pago existe pero NO pertenece a esta factura/pedido",
+                "payment_id_de_otro_registro": "ese payment_id ya está asociado a otro pago local",
+                "sin_factura": "el pedido no tiene factura local",
+            }.get(reason, "no se pudo recuperar")
+            await message.answer(
+                pe("⛔ Recuperación rechazada ") + f"({detail}). Nada fue modificado.",
+                reply_markup=_panel_kb(),
+            )
         await bundle.session.commit()
     except ValueError as exc:
-        await bundle.session.rollback()  # v1.1: no dejar cambios a medias en sesión
-        await message.answer(f"⛔ Valor no válido: {esc(str(exc))}", reply_markup=_panel_kb())
+        await bundle.session.rollback()
+        await message.answer(pe(f"⛔ {esc(str(exc))}"), reply_markup=_panel_kb())
     except Exception:
         await bundle.session.rollback()
         logger.exception("Fallo aplicando valor de admin")
-        await message.answer("⚠️ Error aplicando el valor. Revisa el log.", reply_markup=_panel_kb())
+        await message.answer(pe("⚠️ Error aplicando el valor. Revisa el log."), reply_markup=_panel_kb())
 
 
-async def _apply_setting(bundle, key: str, text: str, admin_id: int) -> None:
-    svc: SettingsService = bundle.settings_svc
-    if key == "global_markup":
-        val = parse_percent(text)
-        if val is None:
-            raise ValueError("Porcentaje no válido")
-        await svc.set("global_markup_percent", str(val), updated_by=admin_id)
-    elif key == "fee_percent":
-        val = parse_percent(text)
-        if val is None or val >= 100:
-            raise ValueError("La comisión debe ser un % entre 0 y 100")
-        await svc.set("estimated_fee_percent", str(val), updated_by=admin_id)
-    elif key == "min_profit":
-        cents = parse_usd_amount(text)
-        if cents is None:
-            raise ValueError("Importe no válido")
-        await svc.set("min_profit_cents", cents, updated_by=admin_id)
-    elif key == "price_floor":
-        cents = parse_usd_amount(text)
-        if cents is None:
-            raise ValueError("Importe no válido")
-        await svc.set("price_floor_cents", cents, updated_by=admin_id)
+# ---------------------------------------------------------------- actualización del bot
+
+
+def _update_text(remote: updater.RemoteState) -> str:
+    """Pantalla de /updateBot: versión local, remota y estado."""
+    local = updater.local_version()
+    lines = ["🤖 <b>Actualizar bot</b>", ""]
+    lines.append(f"Versión instalada: <b>v{esc(local)}</b>")
+    if remote.ok:
+        lines.append(f"Versión en GitHub: <b>v{esc(remote.label)}</b> ({esc(remote.sha)})")
+        if remote.subject:
+            lines.append(f"Último commit: <i>{esc(remote.subject)}</i>")
+        if updater.is_newer(remote.version, local):
+            lines += ["", "⬇️ <b>Hay una actualización disponible.</b>",
+                      "La instalación sustituye el código, aplica migraciones y reinicia el bot."]
+        else:
+            lines += ["", "✅ Estás en la última versión publicada."]
     else:
-        raise ValueError("Ajuste desconocido")
-    await audit.log(bundle.session, f"setting.{key}", actor_type="admin", actor_id=admin_id,
-                    entity_type="setting", data={"value": text})
+        lines.append("Versión en GitHub: <i>no disponible</i>")
+        lines += ["", f"⚠️ No se pudo consultar GitHub: <i>{esc(remote.error or 'error de red')}</i>",
+                  "Puedes reintentar la búsqueda o reiniciar el bot sin actualizar."]
+    return "\n".join(lines)
+
+
+async def _update_screen(call: CallbackQuery, bundle, state: FSMContext) -> None:
+    """Pinta la pantalla de actualización sobre el mensaje actual."""
+    remote = await updater.fetch_remote(bundle.settings)
+    local = updater.local_version()
+    available = remote.ok and updater.is_newer(remote.version, local)
+    await safe_edit(call.message, _update_text(remote),
+                    update_keyboard(available, remote.version))
+
+
+@router.message(Command("updatebot"))
+async def cmd_updatebot(message: Message, bundle, state: FSMContext):
+    """/updateBot: buscar e instalar actualizaciones desde el propio bot."""
+    await state.clear()
+    remote = await updater.fetch_remote(bundle.settings)
+    local = updater.local_version()
+    available = remote.ok and updater.is_newer(remote.version, local)
+    await message.answer(
+        pe(_update_text(remote)),
+        reply_markup=update_keyboard(available, remote.version),
+    )
+
+
+@router.callback_query(AdminCB.filter(F.section == "update"))
+async def update_section(call: CallbackQuery, callback_data: AdminCB, bundle, state: FSMContext):
+    action = callback_data.action or ""
+    if action == "check":
+        await state.clear()
+        await call.answer("Buscando actualizaciones…")
+        await _update_screen(call, bundle, state)
+        return
+    if action == "install":
+        remote = await updater.fetch_remote(bundle.settings)
+        if not remote.ok or not updater.is_newer(remote.version, updater.local_version()):
+            await call.answer("No hay actualización disponible", show_alert=True)
+            await _update_screen(call, bundle, state)
+            return
+        await call.answer()
+        text = (
+            "⬇️ <b>Instalar actualización</b>\n\n"
+            f"Se instalará <b>v{esc(remote.version)}</b> ({esc(remote.sha)}).\n\n"
+            "· El código (app/, alembic/) se sustituye por el nuevo.\n"
+            "· Se instalan dependencias nuevas y se aplican migraciones.\n"
+            "· El bot se reinicia solo (~10 segundos fuera de línea).\n\n"
+            "El .env, la base de datos y las credenciales NO se tocan."
+        )
+        await safe_edit(call.message, text, update_confirm_keyboard(install=True))
+        return
+    if action == "go":
+        await call.answer()
+        await safe_edit(call.message, pe("⏳ Descargando la actualización…\n\nNo cierres el bot: puede tardar hasta dos minutos."))
+        report = await updater.install(bundle.settings)
+        if not report.ok:
+            await safe_edit(
+                call.message,
+                pe("⚠️ <b>La actualización falló</b>\n\n") + esc(report.error)
+                + "\n\nNo se perdió nada: los archivos se restauraron si la copia quedó a medias.",
+                update_keyboard(False, ""),
+            )
+            return
+        detalles = [
+            f"Versión instalada: <b>v{esc(report.new_version)}</b> (antes v{esc(report.old_version)})",
+            "📦 Dependencias: " + ("✅ actualizadas" if report.pip_ok else f"⚠️ revisar log ({esc(report.pip_detail[:120])})"),
+            "🗃 Migraciones: " + ("✅ aplicadas" if report.alembic_ok else f"⚠️ revisar log ({esc(report.alembic_detail[:120])})"),
+        ]
+        await safe_edit(
+            call.message,
+            pe("✅ <b>Actualización completada</b>\n\n" + "\n".join(detalles)
+               + "\n\n♻️ Reiniciando el bot ahora… estará de vuelta en unos segundos."),
+        )
+        await state.clear()
+        await asyncio.sleep(2)
+        updater.restart_process()
+        return
+    if action == "restart":
+        await call.answer()
+        await safe_edit(
+            call.message,
+            pe("🛑 <b>Reiniciar el bot</b>\n\nEl proceso se reinicia con el código ya instalado "
+               "(sin actualizar desde GitHub). El bot queda ~10 segundos fuera de línea.\n\n¿Continuar?"),
+            update_confirm_keyboard(install=False),
+        )
+        return
+    if action == "restart_go":
+        await call.answer()
+        await safe_edit(call.message, pe("♻️ Reiniciando el bot… estará de vuelta en unos segundos."))
+        await state.clear()
+        await asyncio.sleep(2)
+        updater.restart_process()
+        return
+    await state.clear()
+    await _update_screen(call, bundle, state)
+    await call.answer()

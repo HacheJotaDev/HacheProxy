@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import Message
 
+from app.bot.emojis import pe
 from app.db.models import Order, Product
 from app.money import currency_label, fmt_usd
 from app.services.pricing import Quote
@@ -78,13 +79,26 @@ def box(title: str, items: list[str]) -> str:
 
 
 async def safe_edit(message: Message, text: str, reply_markup=None) -> None:
+    """Edición segura con emojis premium (v1.7.0).
+
+    v1.7.0 (BUG-C): antes CUALQUIER TelegramBadRequest reenviaba la pantalla
+    como mensaje nuevo — incluido «message is not modified» (doble clic sobre
+    el mismo botón), que duplicaba pantallas. Ahora:
+    - «message is not modified» → se ignora en silencio (pantalla idéntica).
+    - «message to edit not found» / «no text to edit» → se envía la pantalla
+      como mensaje nuevo (el original no es editable).
+    El texto siempre pasa por pe(): los emojis de la interfaz se envían como
+    emojis premium (tg-emoji) con degradación elegante a emoji normal.
+    """
     try:
-        await message.edit_text(text, reply_markup=reply_markup)
-    except TelegramBadRequest:
-        # Contenido idéntico o mensaje no editable: enviar nuevo si hay markup nuevo
+        await message.edit_text(pe(text), reply_markup=reply_markup)
+    except TelegramBadRequest as exc:
+        lowered = str(exc).lower()
+        if "message is not modified" in lowered:
+            return
         if reply_markup is not None:
             try:
-                await message.answer(text, reply_markup=reply_markup)
+                await message.answer(pe(text), reply_markup=reply_markup)
             except TelegramBadRequest:
                 pass
 

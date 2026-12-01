@@ -1,4 +1,4 @@
-"""Textos del bot (español, HTML de Telegram). Sistema de diseño HacheProxy v1.6.
+"""Textos del bot (español, HTML de Telegram). Sistema de diseño HacheProxy v1.7.
 
 Convenciones visuales (idénticas en Android, iOS y Telegram Desktop):
 - Encabezado de pantalla: "<b>{emoji} {Título}</b>" + línea en blanco.
@@ -6,6 +6,10 @@ Convenciones visuales (idénticas en Android, iOS y Telegram Desktop):
 - Sin caracteres decorativos de dibujo (━━, ▔, …): las líneas en blanco
   separan; los pies de marca usan un guion largo simple.
 - Emojis: solo uno por encabezado y en botones de navegación principal.
+- v1.7.0: los emojis del texto se envían como EMOJIS PREMIUM de Telegram
+  (entidades tg-emoji con su ID del catálogo de app/bot/emojis.py): safe_edit
+  y los envíos de arranque pasan el texto por pe(). En botones la etiqueta
+  sigue siendo texto plano (Telegram no renderiza entidades ahí).
 - Pie de marca (cursiva) únicamente en pantallas de nivel superior.
 
 v1.6.3 — estilo «caja»: pantallas tarjeta con marco ╭───✦ … ╰───✦ y

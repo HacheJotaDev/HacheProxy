@@ -177,6 +177,14 @@ class Settings(BaseSettings):
     # --- Seguridad ---
     data_encryption_key: str = ""
 
+    # --- Auto-actualización (/updateBot, v1.7.0) ---
+    # Repositorio y rama de los que el bot se actualiza a sí mismo (solo
+    # admins). GITHUB_TOKEN es OPCIONAL: para repos privados o para evitar el
+    # límite de peticiones anónimas de GitHub; NUNCA se loguea.
+    update_repo: str = "HacheJotaDev/HacheProxy"
+    update_branch: str = "main"
+    github_token: str = ""
+
     # --- Contacto ---
     support_username: str = ""
 

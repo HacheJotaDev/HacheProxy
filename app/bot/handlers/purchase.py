@@ -21,6 +21,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from app.bot import texts
+from app.bot.emojis import pe
 from app.bot.keyboards import (
     CatCB,
     ConfCB,
@@ -34,6 +35,7 @@ from app.bot.keyboards import (
     categories_keyboard,
     confirm_keyboard,
     country_keyboard,
+    delivery_keyboard,
     invoice_keyboard,
     main_menu,
     order_cancelled_keyboard,
@@ -284,11 +286,13 @@ async def quantity_action(call: CallbackQuery, callback_data: QtyCB, bundle, sta
     await call.answer()
 
 
-@router.message(PurchaseStates.waiting_quantity, F.text)
+@router.message(PurchaseStates.waiting_quantity, F.text, ~F.text.startswith("/"))
 async def quantity_typing_guard(message: Message, state: FSMContext, bundle):
     """v1.6.11: el flujo NO acepta texto. Antes se procesaba el número tecleado;
     ahora todo va por botones y este guard re-muestra la pantalla de cantidad
-    con su teclado, así el usuario nunca queda sin botones a la vista."""
+    con su teclado, así el usuario nunca queda sin botones a la vista.
+    v1.7.0: los comandos (/admin, /start…) ya NO quedan atrapados aquí:
+    caen a sus routers correspondientes y el flujo de compra sigue vivo."""
     data = await state.get_data()
     sel = data.get("sel") or {}
     product = await bundle.catalog.get(int(sel.get("product_id") or 0))
@@ -297,8 +301,31 @@ async def quantity_typing_guard(message: Message, state: FSMContext, bundle):
         return
     qty = int(sel.get("qty") or product.min_quantity)
     await message.answer(
-        "⌨️ No hace falta escribir nada: elige la cantidad con los botones de "
-        "abajo 👇",
+        pe("⌨️ No hace falta escribir nada: elige la cantidad con los botones "
+           "de abajo 👇"),
+        reply_markup=quantity_keyboard(
+            product.id, qty, product.min_quantity, product.max_quantity, product.unit
+        ),
+    )
+
+
+@router.message(PurchaseStates.waiting_quantity, ~F.text)
+async def quantity_other_guard(message: Message, state: FSMContext, bundle):
+    """v1.7.0 (BUG-I): antes solo F.text tenía guard — una foto, sticker o
+    nota de voz en medio de la compra se descartaba en silencio y el usuario
+    quedaba sin respuesta. Ahora TODO contenido NO textual recibe la guía
+    con el teclado de cantidad re-renderizado. Los comandos de texto NO se
+    tocan: caen a sus routers (así /admin y /start siguen funcionando a
+    mitad de flujo)."""
+    data = await state.get_data()
+    sel = data.get("sel") or {}
+    product = await bundle.catalog.get(int(sel.get("product_id") or 0))
+    if product is None or not product.enabled or not product.available:
+        await message.answer(texts.SELECTION_EXPIRED, reply_markup=back_home())
+        return
+    qty = int(sel.get("qty") or product.min_quantity)
+    await message.answer(
+        pe("👆 Elige la cantidad con los botones de abajo 👇"),
         reply_markup=quantity_keyboard(
             product.id, qty, product.min_quantity, product.max_quantity, product.unit
         ),
@@ -587,12 +614,20 @@ async def check_payment(call: CallbackQuery, callback_data: PayCB, bundle, user)
         )
         payment = res.scalars().first()
         pay_url = payment.invoice_url if payment else None
+    # v1.7.0 (BUG-G): pedido COMPLETADO → acceso directo a la entrega
+    # («🔑 Generar líneas» / «📦 Mis proxies») sin dar la vuelta al menú.
+    if order.status == "completed":
+        result = bundle.secret_box.unseal(order.result)
+        has_plan = bool(result and result.get("kind") == "plan" and result.get("plan_id"))
+        markup = delivery_keyboard(order.id, has_plan)
+    else:
+        markup = order_status_keyboard(
+            order.id, pay_url=pay_url, can_cancel=(order.status == "awaiting_payment")
+        )
     await safe_edit(
         call.message,
         f"{fmt_order(order, product_name=name)}\n\n{status_note}",
-        order_status_keyboard(
-            order.id, pay_url=pay_url, can_cancel=(order.status == "awaiting_payment")
-        ),
+        markup,
     )
 
 

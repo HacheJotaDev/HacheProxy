@@ -3,22 +3,24 @@ sistema (aprovisionamiento real y credenciales). Todo protegido por
 AdminFilter (aplicado igual que en admin.py) y toda acción queda en
 audit_logs.
 
-v1.6.5: Exportar, Mantenimiento (como sección) y Auditoría salieron del
-panel. Lo esencial quedó: el interruptor de aprovisionamiento real y la
-prueba de credenciales (directos en el dashboard); el diagnóstico de
-monedas vive en scripts/costs_report.py --coins.
+v1.7.0 — PANEL 100% POR BOTONES:
+- Precio de venta por producto: EDITOR con steppers (±$1.00 … ±$0.05),
+  presets relativos al costo y «Automático». Cada toque guarda y
+  re-renderiza. Fuera el «envía el precio» (y con él el literal #{pid}
+  que mostraba el mensaje de confirmación como texto plano).
+- Suspensión de clientes: MOTIVOS PREDEFINIDOS por botones.
+- Tickets: RESPUESTAS RÁPIDAS por botones (+ cerrar sin responder).
+- Reportes de abuso: RESOLUCIONES PREDEFINIDAS por botones.
+- Reintentar aprovisionamiento re-renderiza las alertas (antes la pantalla
+  quedaba congelada tras la acción).
+- Habilitar/deshabilitar conserva la PÁGINA del catálogo (antes saltaba a
+  la página 0).
+- La única entrada FSM del panel es la recuperación de payment_id de
+  NOWPayments (dato que solo existe en el panel externo de la pasarela).
 
-v1.1 (auditoría):
-- BUG-101/102 (críticos): «Recargo de producto» y «Suspender cliente» usaban
-  `state` sin declararlo en la firma del handler → NameError en producción.
-  Ahora los handlers declaran `state: FSMContext` y aiogram lo inyecta.
-- Las vistas principales limpian el estado FSM (un admin a mitad de una
-  entrada que navegara dejaba el flujo colgado).
-- Incidencias: ver un ticket ya no fuerza el modo respuesta; hay botones
-  explícitos (Responder / Cerrar) y las acciones críticas Reintentar /
-  Reembolsar van en filas separadas.
-- Auditoría y demás secciones tienen botón de retorno al panel (antes la
-  única salida era que existiera un mensaje anterior en el chat).
+v1.6.5: Exportar, Mantenimiento (como sección) y Auditoría salieron del
+panel. v1.1 (auditoría): BUG-101/102, vistas que limpian FSM, acciones
+críticas en filas separadas y botones de retorno (conservado).
 """
 
 from __future__ import annotations
@@ -27,7 +29,18 @@ from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery
 
-from app.bot.keyboards import AdminCB, kb, btn
+from app.bot.keyboards import (
+    ABUSE_RESOLUTIONS,
+    SUSPEND_REASONS,
+    TICKET_REPLIES,
+    AdminCB,
+    abuse_resolution_keyboard,
+    btn,
+    kb,
+    product_price_editor_keyboard,
+    suspend_reasons_keyboard,
+    ticket_replies_keyboard,
+)
 from app.bot.middlewares import AdminFilter
 from app.bot.states import AdminStates
 from app.bot.utils import STATUS_LABELS, box, esc, safe_edit
@@ -205,49 +218,63 @@ async def catalog_section(call: CallbackQuery, callback_data: AdminCB, bundle, s
     action = callback_data.action or ""
     arg = callback_data.arg or ""
     if action == "toggle":
-        pid = int(arg)
+        # v1.7.0 (BUG-D): el argumento lleva "pid.pagina" — habilitar o
+        # deshabilitar ya NO te devuelve a la página 0 del catálogo.
+        pid_s, _, page_s = arg.partition(".")
+        pid = int(pid_s)
+        page = int(page_s) if page_s.isdigit() else 0
         product = await bundle.catalog.get(pid)
         if product:
             await bundle.catalog.set_enabled(pid, not product.enabled, actor_id=call.from_user.id)
         await call.answer("Actualizado")
-        await _render_catalog(call, bundle, page=0)
+        await _render_catalog(call, bundle, page=page)
         return
     if action == "price":
-        # v1.6.4: precio de venta DIRECTO — mi costo y mi precio, sin
-        # porcentajes mentales.
+        # v1.7.0: editor por botones — steppers, presets y automático.
         pid = int(arg)
         product = await bundle.catalog.get(pid)
         if product is None:
             await call.answer("No encontrado", show_alert=True)
             return
-        if product.cost_cents is None:
-            cost_line = "Tu costo: pendiente de verificar"
-        else:
-            cost_line = f"Tu costo: {fmt_usd(product.cost_cents)}/{esc(product.unit)} (verificado)"
-        if product.price_override_cents is not None:
-            current_line = (
-                f"Precio actual: {fmt_usd(product.price_override_cents)}/{esc(product.unit)} "
-                "(tu precio directo)"
-            )
-        else:
-            current_line = "Precio actual: automático (costo + recargo global)"
-        await state.update_data(intent=f"product_price:{pid}")
-        await state.set_state(AdminStates.waiting_value)
-        await safe_edit(
-            call.message,
-            f"<b>💰 Precio de venta — {esc(product.name or product.provider_product_id)}</b>\n\n"
-            f"· {cost_line}\n"
-            f"· {current_line}\n\n"
-            f"Envía tu precio de venta en USD por {esc(product.unit)} "
-            "(ej. <code>0.90</code>) o «quitar» para volver al automático:",
-            reply_markup=_cancel_kb(),
-        )
         await call.answer()
+        await _render_price_editor(call, bundle, product)
+        return
+    if action == "price_adj":
+        # Aplica un paso ("m10"/"p50") o un preset ("v90") y guarda al
+        # instante; "auto" quita el precio directo (vuelve al recargo).
+        pid_s, sep, token = arg.partition(".")
+        if not sep or not pid_s.isdigit() or not token:
+            await call.answer("Precio no válido", show_alert=True)
+            return
+        product = await bundle.catalog.get(int(pid_s))
+        if product is None:
+            await call.answer("No encontrado", show_alert=True)
+            return
+        if token == "auto":
+            cents = None
+            note = "Precio automático (costo + recargo global)"
+        else:
+            current = product.price_override_cents
+            if current is None:
+                current = await bundle.pricing.unit_price_cents(product) or 0
+            if token.startswith("v") and token[1:].isdigit():
+                cents = int(token[1:])
+            elif token[0:1] in {"p", "m"} and token[1:].isdigit():
+                delta = int(token[1:])
+                cents = current + delta if token[0] == "p" else current - delta
+            else:
+                await call.answer("Precio no válido", show_alert=True)
+                return
+            cents = max(1, cents)
+            note = f"Precio de venta: {fmt_usd(cents)}/{product.unit}"
+        await bundle.catalog.set_price_override(int(pid_s), cents, actor_id=call.from_user.id)
+        await call.answer("Guardado · " + note)
+        await _render_price_editor(call, bundle, product)
         return
     if action == "sync":
         result = await bundle.catalog.sync_catalog(bundle.hproxy, actor_id=call.from_user.id)
         await call.answer("Sincronizado" if result.get("ok") else "Fallo de sincronización", show_alert=True)
-        await _render_catalog(call, bundle, page=0)
+        await _render_catalog(call, bundle, page=int(arg) if arg.isdigit() else 0)
         return
     if action in ("page", "page_r"):
         await call.answer()
@@ -282,6 +309,64 @@ async def catalog_section(call: CallbackQuery, callback_data: AdminCB, bundle, s
 
 
 # ---------------------------------------------------------------- clientes
+
+
+async def _render_ticket(call: CallbackQuery, bundle, tid: int) -> None:
+    """Detalle de un ticket (v1.7.0: extraído a helper para re-renderizar
+    tras enviar una respuesta rápida sin perder el contexto)."""
+    ticket = await bundle.session.get(SupportTicket, tid)
+    if ticket is None:
+        await call.answer("No encontrado", show_alert=True)
+        return
+    target = await bundle.session.get(User, ticket.user_id)
+    text = (
+        box(f"🛟 Ticket #{ticket.id}", [
+            f"Estado: {esc(ticket.status)}",
+            f"De: <code>{target.telegram_id if target else ticket.user_id}</code>",
+            f"Asunto: <b>{esc(ticket.subject)}</b>",
+        ])
+        + f"\n\n{esc(ticket.message[:800])}"
+    )
+    rows = [[btn("✏️ Responder", AdminCB(section="incidents", action="reply", arg=str(tid)).pack())]]
+    if ticket.status != "closed":
+        rows.append([btn("⏹ Cerrar", AdminCB(section="incidents", action="close", arg=str(tid)).pack())])
+    rows.append([btn("‹ Alertas", AdminCB(section="incidents").pack())])
+    await safe_edit(call.message, text, kb(rows))
+
+
+async def _render_price_editor(call: CallbackQuery, bundle, product) -> None:
+    """Editor del precio DIRECTO de venta (v1.7.0): costo, precio actual y
+    botones (steppers, presets del costo y automático). Cada toque guarda."""
+    sell = await bundle.pricing.unit_price_cents(product)
+    if product.cost_cents is None:
+        cost_line = "Tu costo: pendiente de verificar"
+    else:
+        cost_line = f"Tu costo: {fmt_usd(product.cost_cents)}/{esc(product.unit)} (verificado)"
+    if product.price_override_cents is not None:
+        current_line = (
+            f"Precio actual: {fmt_usd(product.price_override_cents)}/{esc(product.unit)} "
+            "(tu precio directo)"
+        )
+    elif sell is not None:
+        current_line = f"Precio actual: {fmt_usd(sell)}/{esc(product.unit)} (automático: costo + recargo)"
+    else:
+        current_line = "Precio actual: sin precio verificable (producto no cotizable)"
+    text = (
+        box(f"💰 Precio de venta — {esc(product.name or product.provider_product_id)}", [
+            cost_line,
+            current_line,
+            "Ajusta con los botones; cada toque se guarda al instante.",
+        ])
+        + "\n\n<i>«Automático» quita tu precio directo y vuelve a costo + recargo global.</i>"
+    )
+    await safe_edit(
+        call.message,
+        text,
+        product_price_editor_keyboard(
+            product,
+            product.price_override_cents if product.price_override_cents is not None else sell,
+        ),
+    )
 
 
 async def _render_client_view(call: CallbackQuery, bundle, uid: int) -> None:
@@ -334,11 +419,34 @@ async def clients_section(call: CallbackQuery, callback_data: AdminCB, bundle, s
         await call.answer()
         return
     if action == "suspend":
+        # v1.7.0: el motivo se elige con BOTONES (sin teclear).
         uid = int(callback_data.arg)
-        await state.update_data(intent=f"suspend:{uid}")
-        await state.set_state(AdminStates.waiting_value)
-        await safe_edit(call.message, "Envía el motivo de suspensión:", reply_markup=_cancel_kb())
+        if await bundle.session.get(User, uid) is None:
+            await call.answer("No encontrado", show_alert=True)
+            return
         await call.answer()
+        await safe_edit(
+            call.message,
+            box("⛔ Suspender cliente", [
+                "Elige el motivo de la suspensión:",
+                "El cliente será notificado con este motivo.",
+            ]),
+            suspend_reasons_keyboard(uid),
+        )
+        return
+    if action == "suspend_go":
+        uid_s, _, code = callback_data.arg.partition(".")
+        target = await bundle.session.get(User, int(uid_s)) if uid_s.isdigit() else None
+        if target is None or code not in SUSPEND_REASONS:
+            await call.answer("No encontrado", show_alert=True)
+            return
+        reason = SUSPEND_REASONS[code]
+        await users_service.suspend(bundle.session, target, reason, actor_id=call.from_user.id)
+        await bundle.notifier.user_message(
+            target.telegram_id, f"⛔ Tu cuenta fue suspendida. Motivo: {reason}"
+        )
+        await call.answer("Cliente suspendido")
+        await _render_client_view(call, bundle, target.id)
         return
     if action == "unsuspend":
         uid = int(callback_data.arg)
@@ -408,6 +516,9 @@ async def incidents_section(call: CallbackQuery, callback_data: AdminCB, bundle,
         if order:
             ok = await bundle.orders.admin_retry_provisioning(order, admin_id=call.from_user.id)
             await call.answer("Reintento lanzado" if ok else "No permitido en este estado", show_alert=True)
+        # v1.7.0 (BUG-E): la pantalla se ACTUALIZA tras la acción (antes se
+        # quedaba congelada mostrando el pedido ya reprovisionado).
+        await _render_incidents(call, bundle)
         return
     if action == "recover_pay":
         # v1.6.7: el admin aporta el payment_id auténtico (copiado del panel de
@@ -444,43 +555,48 @@ async def incidents_section(call: CallbackQuery, callback_data: AdminCB, bundle,
         await _render_incidents(call, bundle)
         return
     if action == "ticket":
-        tid = int(callback_data.arg)
-        ticket = await bundle.session.get(SupportTicket, tid)
-        if ticket is None:
-            await call.answer("No encontrado", show_alert=True)
-            return
-        target = await bundle.session.get(User, ticket.user_id)
-        text = (
-            box(f"🛟 Ticket #{ticket.id}", [
-                f"Estado: {esc(ticket.status)}",
-                f"De: <code>{target.telegram_id if target else ticket.user_id}</code>",
-                f"Asunto: <b>{esc(ticket.subject)}</b>",
-            ])
-            + f"\n\n{esc(ticket.message[:800])}"
-        )
-        rows = [[btn("✏️ Responder", AdminCB(section="incidents", action="reply", arg=str(tid)).pack())]]
-        if ticket.status != "closed":
-            rows.append([btn("⏹ Cerrar", AdminCB(section="incidents", action="close", arg=str(tid)).pack())])
-        rows.append([btn("‹ Alertas", AdminCB(section="incidents").pack())])
-        await safe_edit(call.message, text, kb(rows))
         await call.answer()
+        await _render_ticket(call, bundle, int(callback_data.arg))
         return
     if action == "reply":
+        # v1.7.0: respuestas rápidas por BOTONES (sin teclear).
         tid = int(callback_data.arg)
         ticket = await bundle.session.get(SupportTicket, tid)
         if ticket is None:
             await call.answer("No encontrado", show_alert=True)
             return
-        target = await bundle.session.get(User, ticket.user_id)
-        await state.update_data(intent=f"ticket_reply:{tid}")
-        await state.set_state(AdminStates.waiting_value)
+        await call.answer()
         await safe_edit(
             call.message,
-            f"<b>🛟 Ticket #{ticket.id}</b> de <code>{target.telegram_id if target else ticket.user_id}</code>\n\n"
-            "✏️ Envía tu respuesta:",
-            reply_markup=_cancel_kb(),
+            box(f"🛟 Respuesta al ticket #{ticket.id}", [
+                f"Asunto: {esc(ticket.subject)}",
+                "Elige una respuesta rápida; se envía al cliente al instante.",
+            ]),
+            ticket_replies_keyboard(tid),
         )
-        await call.answer()
+        return
+    if action == "reply_go":
+        tid_s, _, code = callback_data.arg.partition(".")
+        body = TICKET_REPLIES.get(code)
+        if not tid_s.isdigit() or body is None:
+            await call.answer("Respuesta no válida", show_alert=True)
+            return
+        ticket = await support_service.reply_ticket(bundle.session, int(tid_s), body, call.from_user.id)
+        if ticket:
+            target = await bundle.session.get(User, ticket.user_id)
+            if target:
+                await bundle.notifier.user_message(
+                    target.telegram_id,
+                    f"🛟 Respuesta a tu ticket #{ticket.id}:\n\n{body[:1500]}",
+                )
+        if code == "resolved":
+            # La respuesta «resolved» también cierra el ticket.
+            await support_service.close_ticket(bundle.session, int(tid_s), call.from_user.id)
+            await call.answer("Respuesta enviada y ticket cerrado")
+            await _render_incidents(call, bundle)
+        else:
+            await call.answer("Respuesta enviada")
+            await _render_ticket(call, bundle, int(tid_s))
         return
     if action == "close":
         tid = int(callback_data.arg)
@@ -508,15 +624,31 @@ async def incidents_section(call: CallbackQuery, callback_data: AdminCB, bundle,
         await call.answer()
         return
     if action == "resolve":
+        # v1.7.0: resolución por BOTONES (sin teclear).
         rid = int(callback_data.arg)
         report = await bundle.session.get(AbuseReport, rid)
         if report is None:
             await call.answer("No encontrado", show_alert=True)
             return
-        await state.update_data(intent=f"abuse_resolve:{rid}")
-        await state.set_state(AdminStates.waiting_value)
-        await safe_edit(call.message, "✏️ Envía la resolución del reporte:", reply_markup=_cancel_kb())
         await call.answer()
+        await safe_edit(
+            call.message,
+            box(f"🚩 Resolver reporte #{report.id}", [
+                f"Categoría: {esc(report.category)}",
+                "Elige la resolución; el reporte queda cerrado con ella.",
+            ]),
+            abuse_resolution_keyboard(rid),
+        )
+        return
+    if action == "resolve_go":
+        rid_s, _, code = callback_data.arg.partition(".")
+        body = ABUSE_RESOLUTIONS.get(code)
+        if not rid_s.isdigit() or body is None:
+            await call.answer("Resolución no válida", show_alert=True)
+            return
+        await abuse_service.resolve_report(bundle.session, int(rid_s), body, call.from_user.id)
+        await call.answer("Reporte cerrado")
+        await _render_incidents(call, bundle)
         return
 
     if action == "cancel_obsolete":
@@ -549,10 +681,6 @@ async def incidents_section(call: CallbackQuery, callback_data: AdminCB, bundle,
     await call.answer()
 
 
-@router.callback_query(F.data == "noop")
-async def _noop(call: CallbackQuery):
-    """Botón informativo (indicador de página): se responde sin acción."""
-    await call.answer()
 
 
 async def _render_incidents(call: CallbackQuery, bundle) -> None:

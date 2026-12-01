@@ -71,6 +71,8 @@ async def test_panel_principal_y_todas_las_secciones(env, monkeypatch):
 
 
 async def test_admin_ajusta_precios_y_recargo_global(env, monkeypatch):
+    """v1.7.0: el precio automático se ajusta TODO con botones (steppers y
+    presets); cada toque guarda al instante y queda en audit_logs."""
     await seed_catalog(env)
     admin = await make_client(env, monkeypatch, ADMIN_TG)
     await admin.start()
@@ -79,28 +81,32 @@ async def test_admin_ajusta_precios_y_recargo_global(env, monkeypatch):
     await admin.press("Productos y precios")
     await admin.press("Precio automático")
     await admin.press("Recargo global")
-    assert "recargo global" in admin.text().lower()
-    await admin.send("150")
-    assert "Valor actualizado" in admin.text()
-    assert admin.has_button("Volver al panel")
+    assert "Valor actual: 100 %" in admin.text()
+    # Stepper ➕10% → 110 (guardado al instante, sin enviar texto)
+    await admin.press("➕10%")
+    assert "Valor actual: 110 %" in admin.text()
 
     from app.services.settings_service import SettingsService
 
     async with env.sm() as session:
+        assert str(await SettingsService(session, env.settings).get_markup_percent()) == "110"
+
+    # Preset exacto: fijar 150 % desde los botones del editor
+    await admin.press("150 %")
+    assert "Valor actual: 150 %" in admin.text()
+    async with env.sm() as session:
         assert str(await SettingsService(session, env.settings).get_markup_percent()) == "150"
 
-    # Valor inválido: aviso claro, sin romper el panel
-    await admin.press("Volver al panel")
-    await admin.press("Productos y precios")
-    await admin.press("Precio automático")
-    await admin.press("Comisión")
-    await admin.send("no-es-un-numero")
-    assert "no válido" in admin.text()
+    # La edición de la comisión también es por botones (stepper fino)
+    await admin.press("‹ Productos y precios")   # catálogo
+    await admin.press("Precio automático")       # vista del precio automático
+    await admin.press("Comisión")                # editor por botones
+    await admin.press("➕0.1%")
+    assert "Valor actual: 0.6 %" in admin.text()
 
     # v1.6.4: las reglas por categoría desaparecieron del panel — el control
     # de precio es recargo global + precio directo por producto (Catálogo).
-    await admin.press("Volver al panel")
-    await admin.press("Productos y precios")
+    await admin.press("‹ Productos y precios")
     await admin.press("Precio automático")
     assert not admin.has_button("Regla por categoría")
 
@@ -126,21 +132,17 @@ async def test_admin_precio_de_venta_directo_por_producto(env, monkeypatch):
     assert f"Venta ${(2 * cost) / 100:.2f}/{unit} (auto)" in admin.text()
     await admin.press("Precio")
     assert f"Tu costo: ${cost / 100:.2f}/{unit} (verificado)" in admin.text()
-    assert "Precio actual: automático (costo + recargo global)" in admin.text()
-    await admin.send("0.90")
-    assert "Precio de venta del producto #" in admin.text()
-    assert "(tu precio)" in admin.text()
+    assert "Precio actual: $0.80/GB (automático: costo + recargo)" in admin.text()
+    # v1.7.0: editor por botones — stepper ➕$0.10 → $0.90 exacto
+    await admin.press("➕$0.10")
+    assert "Precio actual: $0.90/GB (tu precio directo)" in admin.text()
 
     async with env.sm() as session:
         product = (await session.execute(select(Product).order_by(Product.id))).scalars().first()
         assert product.price_override_cents == 90
 
-    # «quitar» vuelve al precio automático
-    await admin.press("Volver al panel")
-    await admin.press("Productos y precios")
-    await admin.press("Precio")
-    assert "tu precio directo" in admin.text()
-    await admin.send("quitar")
+    # «Automático» vuelve al precio automático (sin texto, un botón)
+    await admin.press("Automático")
     async with env.sm() as session:
         product = (await session.execute(select(Product).order_by(Product.id))).scalars().first()
         assert product.price_override_cents is None
@@ -159,20 +161,21 @@ async def test_admin_clientes_suspension_y_reactivacion_regresion_bug102(env, mo
     await admin.press("Ver 555")
     assert "Cliente" in admin.text()
     await admin.press("Suspender")
-    assert "motivo de suspensión" in admin.text().lower()
-    await admin.send("prueba de suspensión")
-    assert "suspendido" in admin.text().lower()
+    # v1.7.0: el motivo se elige con BOTONES (sin teclear)
+    assert "Elige el motivo" in admin.text()
+    await admin.press("Incumplimiento")
+    assert admin.answers_with("Cliente suspendido")
 
     async with env.sm() as session:
         target = await session.get(User, victim.id)
         assert target.status == "suspended"
-        assert "prueba de suspensión" in target.suspension_reason
+        assert "Incumplimiento de las condiciones" in target.suspension_reason
     # El usuario fue notificado
     assert any("suspendida" in m for _, m in env.notifier.user_messages)
 
-    # Reactivación desde la ficha
-    await admin.press("Volver al panel")
-    await admin.press("Clientes")
+    # Reactivación desde la ficha (tras suspender, la ficha re-renderizada
+    # es la pantalla actual; «‹ Clientes» lleva a la lista)
+    await admin.press("‹ Clientes")
     await admin.press("Ver 555")
     await admin.press("Reactivar")
     assert "Reactivado" in (admin.last_answer() or ("", "", False))[1]
@@ -219,27 +222,37 @@ async def test_admin_incidencias_pedidos_tickets_y_abuso(env, monkeypatch):
     assert row_of("Reintentar") != row_of("Reembolsar")
     await admin.press("Reintentar")
     assert admin.answers_with("Reintento")
+    # v1.7.0: tras reintentar la pantalla ES la lista de Alertas actualizada
+    # (antes se quedaba congelada en el detalle del pedido).
+    assert "Alertas" in admin.text()
 
     # Ticket: ver el detalle NO fuerza el modo respuesta (v1.1)
-    await admin.press("Alertas")
     await admin.press("Ticket #")
     assert "Ticket #" in admin.text()
-    assert "Envía tu respuesta" not in admin.text()
+    assert "Elige una respuesta rápida" not in admin.text()
     await admin.press("Responder")
-    assert "Envía tu respuesta" in admin.text()
-    await admin.send("Reinicia el plan y prueba de nuevo.")
-    assert "Respuesta enviada" in admin.text()
-    assert any("Reinicia el plan" in m for _, m in env.notifier.user_messages)
+    # v1.7.0: respuestas rápidas POR BOTONES (sin teclear)
+    assert "Elige una respuesta rápida" in admin.text()
+    await admin.press("Gracias por tu paciencia")
+    assert admin.answers_with("Respuesta enviada")
+    assert any("Gracias por tu paciencia" in m for _, m in env.notifier.user_messages)
 
-    # Abuso: ver y resolver
-    await admin.press("Volver al panel")
-    await admin.press("Alertas")
+    # v1.7.0: tras responder, el detalle del ticket se re-renderiza con el
+    # estado actualizado (answered); «‹ Alertas» devuelve a la lista.
+    assert "Estado: answered" in admin.text()
+    await admin.press("‹ Alertas")
+
+    # Abuso: ver y resolver (v1.7.0: resoluciones por botones)
     assert "Reportes de abuso: 1" in admin.text()
     await admin.press("Reporte")
     assert "Reporte de abuso" in admin.text()
     await admin.press("Resolver")
-    await admin.send("Caso revisado y cerrado.")
-    assert "Reporte #1 cerrado" in admin.text()
+    assert "Elige la resolución" in admin.text()
+    await admin.press("Caso revisado")
+    assert admin.answers_with("Reporte cerrado")
+    async with env.sm() as session:
+        report = (await session.execute(select(abuse_service.AbuseReport))).scalar_one()
+        assert report.status == "resolved"
 
 
 async def test_admin_gate_directo_en_el_panel(env, monkeypatch):
@@ -267,25 +280,25 @@ async def test_admin_gate_directo_en_el_panel(env, monkeypatch):
 
 
 async def test_admin_navegacion_corta_entrada_pendiente(env, monkeypatch):
-    """Un admin a mitad de una entrada que navega: el flujo queda limpio."""
+    """Un admin a mitad de un editor que navega: el flujo queda limpio y el
+    texto suelto JAMÁS se aplica como ajuste (regresión BUG-108/115)."""
     await seed_catalog(env)
     admin = await make_client(env, monkeypatch, ADMIN_TG)
     await admin.start()
     await admin.send("/admin")
 
-    # Empieza una entrada de precio…
+    # Abre un editor por botones…
     await admin.press("Productos y precios")
     await admin.press("Precio")
-    # …pero navega sin completarla (cancelar vuelve al dashboard)
-    await admin.press("Cancelar")
-    assert "Dashboard" in admin.text()
+    # …pero navega fuera sin cambiar nada
+    await admin.press("‹ Productos y precios")
+    assert "Productos y precios" in admin.text()
 
     # El siguiente texto NO se aplica como valor de ajuste
     screen_before = admin.text()
     await admin.send("hola-mundo")
     assert admin.text() == screen_before
-    assert "Valor actualizado" not in admin.text()
-    assert "no válido" not in admin.text()
+    assert "Guardado" not in admin.text()
 
     # Y el catálogo sigue intacto
     async with env.sm() as session:
@@ -317,8 +330,8 @@ async def test_cliente_no_ve_el_panel(env, monkeypatch):
     before = client.text()
     await client.send("/admin")
     await client.press_data("adm:dash")
-    await client.press_data("adm:pricing:set:global_markup")
-    await client.press_data("adm:catalog:toggle:1")
+    await client.press_data("adm:pricing:edit:global_markup")
+    await client.press_data("adm:catalog:toggle:1.0")
     await client.press_data("adm:incidents:ticket:1")
     assert client.text() == before
 

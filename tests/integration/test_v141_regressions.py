@@ -445,7 +445,7 @@ async def test_script_de_monedas_con_respuesta_real(monkeypatch, capsys):
     from app.integrations.nowpayments import MockNowPaymentsClient
 
     spec = importlib.util.spec_from_file_location(
-        "costs_report_script_141", "/home/z/my-project/HacheProxy/scripts/costs_report.py"
+        "costs_report_script_141", str(__import__("pathlib").Path(__file__).resolve().parents[2] / "scripts" / "costs_report.py")
     )
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

@@ -77,8 +77,8 @@ async def test_precio_directo_es_exacto_en_la_cotizacion(env, monkeypatch):
     await admin.start()
     await admin.send("/admin")
     await admin.press("Productos y precios")
-    await admin.press("Precio")  # primer producto de la página: Residencial Lite
-    await admin.send("0.90")
+    await admin.press("Precio")  # editor por botones (v1.7.0)
+    await admin.press("➕$0.10")  # automático $0.80 → $0.90 directo
 
     client = await make_client(env, monkeypatch, 902)
     await client.start()
@@ -99,11 +99,14 @@ async def test_precio_por_debajo_del_costo_se_marca_y_sigue_siendo_exacto(env, m
     await admin.start()
     await admin.send("/admin")
     await admin.press("Productos y precios")
-    await admin.press("Precio")
-    await admin.send("0.10")
+    await admin.press("Precio")  # editor por botones (v1.7.0)
+    await admin.press("➖$0.50")   # $0.80 → $0.30
+    await admin.press("➖$0.10")   # → $0.20
+    await admin.press("➖$0.10")   # → $0.10
 
     # El Catálogo marca la venta por debajo del costo.
-    await admin.press("Volver al panel")
+    await admin.press("‹ Productos y precios")
+    await admin.press("‹ Panel")
     await admin.press("Productos y precios")
     assert "⚠️ por debajo del costo" in admin.text()
 

@@ -220,7 +220,11 @@ async def test_run_bot_long_polling_con_cliente_simulado(env, fake_telegram, cap
     send = next(m for n, m in session.calls if n == "SendMessage")
     assert send.chat_id == ADMIN_TG_ID
     # v1.6.3: la bienvenida saluda por nombre y va en estilo caja.
-    assert send.text.startswith("👋 Hola")
+    # v1.7.0: la bienvenida viaja con EMOJIS PREMIUM (tg-emoji); sin el
+    # marcado, el texto sigue empezando por el saludo.
+    import re as _re
+
+    assert _re.sub(r"<[^>]+>", "", send.text).startswith("👋 Hola")
     assert "╭───✦ 🌐 HacheProxy" in send.text
     assert send.reply_markup is not None
 

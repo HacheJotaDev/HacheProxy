@@ -456,7 +456,7 @@ async def test_monedas_vacias_via_script(monkeypatch, capsys):
     from app.integrations.nowpayments import MockNowPaymentsClient
 
     spec = importlib.util.spec_from_file_location(
-        "costs_report_script_v140", "/home/z/my-project/HacheProxy/scripts/costs_report.py"
+        "costs_report_script_v140", str(__import__("pathlib").Path(__file__).resolve().parents[2] / "scripts" / "costs_report.py")
     )
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -739,7 +739,7 @@ async def test_script_de_informe_de_costos(monkeypatch, capsys):
     from app.integrations.hproxy import MockHProxyClient
 
     spec = importlib.util.spec_from_file_location(
-        "costs_report_script", "/home/z/my-project/HacheProxy/scripts/costs_report.py"
+        "costs_report_script", str(__import__("pathlib").Path(__file__).resolve().parents[2] / "scripts" / "costs_report.py")
     )
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

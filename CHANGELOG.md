@@ -2,6 +2,76 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.7.0] — 2026-12-02
+
+**Panel admin 100% por botones + /updateBot + emojis premium**, tras
+revisión integral de bugs y del sistema de diseño. El panel ya no pide
+teclear NADA (excepto el payment_id de NOWPayments, dato que solo existe en
+el panel externo de la pasarela).
+
+### Corregido (bugs reales encontrados en la revisión)
+- **BUG-A (v1.6.4):** la confirmación de precio mostraba el literal
+  `#{pid}` — el mensaje se construía con una cadena NO f-string. Sustituido
+  por el editor por botones (ya no existe esa pantalla).
+- **BUG-B:** handler `noop` registrado DOS veces (purchase.py y
+  admin_ops.py); el segundo era código muerto. Eliminado el duplicado.
+- **BUG-C:** `safe_edit` reenviaba la pantalla como mensaje nuevo en
+  CUALQUIER `TelegramBadRequest`, incluido «message is not modified»: un
+  doble clic sobre el mismo botón duplicaba la pantalla. Ahora ese caso se
+  ignora en silencio; solo los errores reales de edición reenvían.
+- **BUG-D:** Habilitar/Deshabilitar producto te devolvía SIEMPRE a la
+  página 0 del catálogo (la acción perdía la página). Ahora el callback
+  lleva `pid.pagina` y conservas donde estabas.
+- **BUG-E:** «Reintentar aprovisionamiento» no re-renderizaba nada: la
+  pantalla quedaba congelada con el pedido ya procesado. Ahora se
+  actualiza la vista de Alertas.
+- **BUG-F:** el panel seguía pidiendo TECLEAR valores (recargo global,
+  comisión, beneficio mínimo, suelo, precio por producto, motivo de
+  suspensión, respuesta de ticket, resolución de abuso) — contradecía el
+  rediseño «todo por botones». Todo reemplazado por editores de botones.
+- **BUG-G:** al verificar un pago de un pedido YA COMPLETADO, la pantalla
+  no ofrecía acceso a la entrega: había volver al menú y entrar a «Mis
+  proxies». Ahora la pantalla de estado lleva «🔑 Generar líneas» directo.
+- **BUG-H:** «Mis pedidos» solo mostraba los últimos 10, sin forma de ver
+  el resto. Ahora está paginado («⬇️ Ver más»).
+- **BUG-I:** el guard anti-tecleo solo cubría texto: una foto/sticker/nota
+  de voz durante la selección de cantidad se descartaba en silencio. Ahora
+  cualquier contenido recibe la guía con el teclado de cantidad. Además,
+  los comandos (/admin…) ya no quedan atrapados en el guard.
+
+### Añadido
+- **/updateBot (solo admins):** actualización del bot DESDE el propio bot.
+  Busca en GitHub (VERSION + último commit), muestra la novedad, instala
+  (descarga el tarball oficial, sustituye código, instala dependencias,
+  aplica migraciones) y reinicia el proceso con `os.execv` — funciona en
+  Docker y en VPS bare metal, sin git ni socket de Docker. También en el
+  dashboard: «♻️ Actualizar bot». Confirmación antes de instalar/reiniciar;
+  NUNCA toca .env, base de datos ni credenciales. Config: `UPDATE_REPO`,
+  `UPDATE_BRANCH`, `GITHUB_TOKEN` (opcional).
+- **Emojis premium en toda la interfaz:** catálogo de 60+ emojis premium
+  con sus IDs reales (`app/bot/emojis.py`), conversión automática a
+  `<tg-emoji>` en TODAS las pantallas vía `safe_edit`/`pe()` con
+  degradación elegante a emoji normal (si el bot aún no tiene nombres
+  adicionales en Fragment). Soporta `emojis_premium.json` junto al proceso
+  para ampliar el catálogo sin tocar código (mismo formato del detector).
+- **Editor por botones del precio de venta por producto:** steppers
+  (±$1.00/±$0.50/±$0.10/±$0.05), presets del costo (×2/×3/×4) y
+  «♻️ Automático» — cada toque guarda y re-renderiza.
+- **Editores por botones del precio automático** (recargo global, comisión
+  estimada, beneficio mínimo, suelo de precio): steppers + presets con
+  límites y aviso de «límite alcanzado»; cada toque queda en audit_logs.
+- **Motivos de suspensión predefinidos** (spam, abuso, fraude, reventa,
+  condiciones) por botones; el cliente recibe el motivo completo.
+- **Respuestas rápidas de tickets** por botones (5 plantillas; «resuelto»
+  cierra el ticket) y **resoluciones predefinidas de abuso**.
+- El dashboard muestra la **versión instalada**.
+
+### Cambiado
+- La entrada FSM del panel se reduce a la recuperación de `payment_id`
+  NOWPayments (única pieza que requiere un dato externo, sin botón posible).
+- El detalle del ticket se re-renderiza tras responder (antes volvías a la
+  lista de alertas sin contexto).
+
 ## [1.6.11] — 2026-12-02
 
 **Bot 100% por botones + entrega rotativa/país**, con el contrato de

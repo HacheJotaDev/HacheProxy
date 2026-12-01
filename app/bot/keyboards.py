@@ -29,7 +29,9 @@ from app.services.catalog import CATEGORY_LABELS
 class MenuCB(CallbackData, prefix="menu"):
     # v1.6.2: support/terms desaparecen (sin pantalla de soporte ni
     # condiciones); los callback antiguos simplemente no tienen handler.
+    # v1.7.0: `arg` añade paginación a «Mis pedidos» (número de página).
     action: str  # home|buy|products|history|cancel_flow
+    arg: str = ""
 
 
 class CatCB(CallbackData, prefix="cat"):
@@ -83,9 +85,9 @@ class DelivCB(CallbackData, prefix="deliv"):
 
 
 class AdminCB(CallbackData, prefix="adm"):
-    section: str         # dash|catalog|pricing|clients|incidents|system|exit
+    section: str         # dash|catalog|pricing|clients|incidents|system|update|exit
     action: str = ""     # acción concreta dentro de la sección
-    arg: str = ""
+    arg: str = ""        # v1.7.0: contexto "id.token" (ajustes por botones)
 
 
 # v1.6.11: rejilla ampliada a 16 países habituales (4 por fila); la
@@ -424,3 +426,227 @@ def _country_flag(code: str) -> str:
         return "".join(chr(ord(c) + 127397) for c in code.upper()) + " "
     except Exception:  # noqa: BLE001 — decorativo: sin bandera si algo falla
         return ""
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# v1.7.0 — PANEL 100% POR BOTONES
+# Nada de «envía el valor»: cada ajuste del panel se cambia con steppers y
+# presets (cada toque se guarda al instante). Los tokens viajan en
+# callback_data con '.' como separador interno (aiogram prohibe ':').
+#   % keys   → token "p10" (+10 %), "m0.5" (−0.5 %), "v75" (fijar 75 %)
+#   $ keys   → token en CÉNTIMOS: "p25" (+$0.25), "m100" (−$1.00), "v150"
+# ══════════════════════════════════════════════════════════════════════════
+
+PRICING_EDITORS: dict[str, dict] = {
+    "global_markup": {
+        "title": "🧮 Recargo global",
+        "steps": [-10, -5, -1, 1, 5, 10],          # puntos de %
+        "presets": [50, 75, 100, 125, 150, 200, 300],
+        "unit": "%",
+        "is_cents": False,
+        "setting": "global_markup_percent",
+        "min": 0, "max": 1000,
+        "hint": "Sin precio directo, cada producto se vende a costo + este recargo.",
+    },
+    "fee_percent": {
+        "title": "🧮 Comisión estimada",
+        "steps": [-1, -0.5, -0.1, 0.1, 0.5, 1],
+        "presets": [0.5, 1, 2, 3, 5],
+        "unit": "%",
+        "is_cents": False,
+        "setting": "estimated_fee_percent",
+        "min": 0, "max": 99.99,
+        "hint": "Comisión estimada de la pasarela para calcular el precio bruto.",
+    },
+    "min_profit": {
+        "title": "💵 Beneficio mínimo",
+        "steps": [-100, -50, -25, 25, 50, 100],    # céntimos (±$1.00 … ±$0.25)
+        "presets": [25, 50, 100, 200, 500],
+        "unit": "$",
+        "is_cents": True,
+        "setting": "min_profit_cents",
+        "min": 0, "max": 100_000,
+        "hint": "Si una cotización deja menos que esto, se rechaza y se avisa.",
+    },
+    "price_floor": {
+        "title": "🧱 Suelo de precio",
+        "steps": [-100, -50, -25, 25, 50, 100],
+        "presets": [50, 100, 150, 200],
+        "unit": "$",
+        "is_cents": True,
+        "setting": "price_floor_cents",
+        "min": 0, "max": 100_000,
+        "hint": "Ningún precio de venta puede quedar por debajo de este suelo.",
+    },
+}
+
+# Pasos del editor de precio DIRECTO por producto (céntimos).
+PRICE_STEPS_CENTS = [-100, -50, -10, -5, 5, 10, 50, 100]
+
+# Motivos de suspensión por botones (el admin ya no teclea el motivo).
+SUSPEND_REASONS: dict[str, str] = {
+    "spam": "Spam o publicidad no autorizada desde la red del bot",
+    "abuse": "Abuso de la red (usos prohibidos por las condiciones)",
+    "fraud": "Fraude de pago o contracargo",
+    "resale": "Reventa no autorizada de líneas del bot",
+    "other": "Incumplimiento de las condiciones de uso",
+}
+
+# Respuestas rápidas por botones a tickets de soporte. «resolved» cierra.
+TICKET_REPLIES: dict[str, str] = {
+    "working": "Gracias por tu paciencia: estamos trabajando en tu caso y te avisamos en cuanto esté resuelto.",
+    "lines": "Intenta generar tus líneas de nuevo desde «Mis proxies»; si el problema continúa lo revisamos de inmediato.",
+    "paid": "Tu pago quedó confirmado: el pedido continúa el proceso automáticamente.",
+    "info": "Necesitamos un poco más de información sobre tu caso para poder ayudarte.",
+    "resolved": "Tu caso quedó resuelto y el ticket se cierra. ¡Gracias por escribirnos!",
+}
+
+# Resoluciones por botones para reportes de abuso.
+ABUSE_RESOLUTIONS: dict[str, str] = {
+    "reviewed": "Caso revisado; se cierra el reporte.",
+    "warned": "Cliente advertido; se cierra el reporte.",
+    "suspended": "Cliente suspendido por abuso; reporte cerrado.",
+    "false": "Falso positivo; se cierra el reporte.",
+}
+
+
+def _fmt_pricing_value(key: str, value) -> str:
+    """Valor legible según el editor (puntos de % o céntimos de USD)."""
+    cfg = PRICING_EDITORS[key]
+    if cfg["is_cents"]:
+        from app.money import fmt_usd
+
+        return fmt_usd(int(value))
+    value = float(value)
+    return f"{value:.2f}".rstrip("0").rstrip(".") + f" {cfg['unit']}"
+
+
+def _step_label(step, unit: str, is_cents: bool) -> str:
+    sign = "➕" if step > 0 else "➖"
+    if is_cents:
+        from app.money import fmt_usd
+
+        return f"{sign}{fmt_usd(abs(step))}"
+    value = f"{abs(step):.2f}".rstrip("0").rstrip(".")
+    return f"{sign}{value}{unit}"
+
+
+def pricing_editor_keyboard(key: str, current) -> InlineKeyboardMarkup:
+    """Editor de un ajuste del precio automático: steppers + presets.
+
+    Cada botón guarda el nuevo valor al instante (acción «adj» con token);
+    «v…» fija el valor exacto del preset. La sesión nunca pide teclear."""
+    cfg = PRICING_EDITORS[key]
+    rows: list[list[InlineKeyboardButton]] = []
+    # Steppers: 3 por fila, ordenados de mayor a menor (negativos primero).
+    steps = sorted(cfg["steps"], reverse=True)
+    for i in range(0, len(steps), 3):
+        chunk = []
+        for step in steps[i:i + 3]:
+            token = ("p" if step > 0 else "m") + str(abs(step))
+            chunk.append(btn(_step_label(step, cfg["unit"], cfg["is_cents"]),
+                             AdminCB(section="pricing", action="adj", arg=f"{key}.{token}").pack()))
+        rows.append(chunk)
+    # Presets: 3 por fila; el activo va marcado con ✓.
+    for i in range(0, len(cfg["presets"]), 3):
+        chunk = []
+        for preset in cfg["presets"][i:i + 3]:
+            active = bool(current is not None and float(preset) == float(current))
+            label = ("✓ " if active else "") + _fmt_pricing_value(key, preset)
+            chunk.append(btn(label, AdminCB(section="pricing", action="adj",
+                                            arg=f"{key}.v{preset}").pack()))
+        rows.append(chunk)
+    rows.append([btn("‹ Productos y precios", AdminCB(section="catalog").pack()),
+                 btn("‹ Panel", AdminCB(section="dash").pack())])
+    return kb(rows)
+
+
+def product_price_editor_keyboard(product, sell_cents: int | None) -> InlineKeyboardMarkup:
+    """Editor por botones del precio DIRECTO de venta de un producto.
+
+    Steppers ±$1.00/±$0.50/±$0.10/±$0.05 + presets relativos al costo
+    (costo ×2/×3/×4) + «Automático» (quita el precio directo)."""
+    pid = product.id
+    rows: list[list[InlineKeyboardButton]] = []
+
+    def adj(step: int) -> InlineKeyboardButton:
+        sign = "p" if step > 0 else "m"
+        return btn(_step_label(step, "$", True),
+                   AdminCB(section="catalog", action="price_adj", arg=f"{pid}.{sign}{abs(step)}").pack())
+
+    rows.append([adj(-100), adj(-50), adj(-10), adj(-5)])
+    rows.append([adj(5), adj(10), adj(50), adj(100)])
+    if product.cost_cents:
+        chunk = []
+        for mult, label in ((2, "×2"), (3, "×3"), (4, "×4")):
+            cents = product.cost_cents * mult
+            active = sell_cents == cents
+            from app.money import fmt_usd
+
+            chunk.append(btn(
+                ("✓ " if active else "") + f"{label} {fmt_usd(cents)}",
+                AdminCB(section="catalog", action="price_adj", arg=f"{pid}.v{cents}").pack(),
+            ))
+        rows.append(chunk)
+    rows.append([btn("♻️ Automático (costo + recargo)",
+                     AdminCB(section="catalog", action="price_adj", arg=f"{pid}.auto").pack())])
+    rows.append([btn("‹ Productos y precios", AdminCB(section="catalog").pack()),
+                 btn("‹ Panel", AdminCB(section="dash").pack())])
+    return kb(rows)
+
+
+def suspend_reasons_keyboard(user_id: int) -> InlineKeyboardMarkup:
+    """Motivos de suspensión por botones (sin teclear el motivo)."""
+    rows = [
+        [btn(f"⛔ {label[:48]}",
+             AdminCB(section="clients", action="suspend_go", arg=f"{user_id}.{code}").pack())]
+        for code, label in SUSPEND_REASONS.items()
+    ]
+    rows.append([btn("‹ Cliente", AdminCB(section="clients", action="view", arg=str(user_id)).pack()),
+                 btn("‹ Clientes", AdminCB(section="clients").pack())])
+    return kb(rows)
+
+
+def ticket_replies_keyboard(ticket_id: int) -> InlineKeyboardMarkup:
+    """Respuestas rápidas por botones para un ticket (sin teclear)."""
+    rows = [
+        [btn(f"💬 {label[:44]}…",
+             AdminCB(section="incidents", action="reply_go", arg=f"{ticket_id}.{code}").pack())]
+        for code, label in TICKET_REPLIES.items()
+    ]
+    rows.append([btn("⏹ Cerrar sin responder",
+                     AdminCB(section="incidents", action="close", arg=str(ticket_id)).pack())])
+    rows.append([btn("‹ Alertas", AdminCB(section="incidents").pack())])
+    return kb(rows)
+
+
+def abuse_resolution_keyboard(report_id: int) -> InlineKeyboardMarkup:
+    """Resoluciones por botones para un reporte de abuso (sin teclear)."""
+    rows = [
+        [btn(f"✅ {label[:44]}",
+             AdminCB(section="incidents", action="resolve_go", arg=f"{report_id}.{code}").pack())]
+        for code, label in ABUSE_RESOLUTIONS.items()
+    ]
+    rows.append([btn("‹ Alertas", AdminCB(section="incidents").pack())])
+    return kb(rows)
+
+
+def update_keyboard(update_available: bool, remote_version: str) -> InlineKeyboardMarkup:
+    """Pantalla de /updateBot: buscar, instalar (si hay novedad) y reiniciar."""
+    rows = [[btn("🔄 Buscar de nuevo", AdminCB(section="update", action="check").pack())]]
+    if update_available and remote_version:
+        rows.append([btn(f"⬇️ Instalar v{remote_version}",
+                         AdminCB(section="update", action="install").pack())])
+    rows.append([btn("🛑 Reiniciar bot", AdminCB(section="update", action="restart").pack())])
+    rows.append([btn("‹ Panel", AdminCB(section="dash").pack())])
+    return kb(rows)
+
+
+def update_confirm_keyboard(install: bool) -> InlineKeyboardMarkup:
+    """Confirmación antes de instalar o reiniciar (acción destructiva)."""
+    if install:
+        rows = [[btn("✅ Sí, instalar ahora", AdminCB(section="update", action="go").pack())]]
+    else:
+        rows = [[btn("🛑 Sí, reiniciar ahora", AdminCB(section="update", action="restart_go").pack())]]
+    rows.append([btn("✕ Cancelar", AdminCB(section="update", action="check").pack())])
+    return kb(rows)
