@@ -49,6 +49,11 @@ class MockNowPaymentsClient:
         self._invoices: dict[str, dict] = {}
         self._payments: dict[str, dict] = {}
         self.expire_immediately: bool = False
+        # v1.6.0: modela la página alojada real — el pago NO existe hasta
+        # que el cliente elige la criptomoneda en la página de NOWPayments.
+        # False (por defecto) crea el pago al crear la factura (pruebas de
+        # IPN históricas); True exige llamar a choose_currency_on_page().
+        self.defer_invoice_payment: bool = False
         self.merchant_coins_mode: str = "dict"
         self.fail_currencies: bool = False   # /currencies público falla (red)
 
@@ -69,7 +74,7 @@ class MockNowPaymentsClient:
         fixed_rate: bool = True,
     ) -> NpInvoice:
         iid = f"mock_inv_{uuid.uuid4().hex[:12]}"
-        pid = f"mock_pay_{uuid.uuid4().hex[:12]}"
+        pid = None if self.defer_invoice_payment else f"mock_pay_{uuid.uuid4().hex[:12]}"
         self._invoices[iid] = {
             "id": iid,
             "payment_id": pid,
@@ -79,19 +84,20 @@ class MockNowPaymentsClient:
             "pay_currency": pay_currency,
             "order_id": order_id,
         }
-        self._payments[pid] = {
-            "payment_id": pid,
-            "invoice_id": iid,
-            "payment_status": "waiting",
-            "price_amount": float(price_amount),
-            "price_currency": price_currency,
-            "pay_amount": float(price_amount),
-            "pay_currency": pay_currency or "btc",
-            "actually_paid": 0.0,
-            "outcome_amount": 0.0,
-            "outcome_currency": "usd",
-            "order_id": order_id,
-        }
+        if pid is not None:
+            self._payments[pid] = {
+                "payment_id": pid,
+                "invoice_id": iid,
+                "payment_status": "waiting",
+                "price_amount": float(price_amount),
+                "price_currency": price_currency,
+                "pay_amount": float(price_amount),
+                "pay_currency": pay_currency or "btc",
+                "actually_paid": 0.0,
+                "outcome_amount": 0.0,
+                "outcome_currency": "usd",
+                "order_id": order_id,
+            }
         return NpInvoice(
             invoice_id=iid,
             invoice_url=f"https://mock.nowpayments.demo/payment/?iid={iid}",
@@ -159,6 +165,60 @@ class MockNowPaymentsClient:
             "usa GET /payment/{payment_id}",
             status_code=404,
         )
+
+    def choose_currency_on_page(self, invoice_id: str, currency: str = "btc") -> str | None:
+        """v1.6.0: simula que el cliente elige la criptomoneda en la PÁGINA
+        alojada de NOWPayments (fuera de Telegram): la pasarela crea el pago
+        de la factura. Devuelve el payment_id (o None si ya existía/no existe
+        la factura)."""
+        inv = self._invoices.get(invoice_id)
+        if not inv:
+            return None
+        if inv.get("payment_id"):
+            return inv["payment_id"]
+        pid = f"mock_pay_{uuid.uuid4().hex[:12]}"
+        inv["payment_id"] = pid
+        inv["pay_currency"] = currency
+        self._payments[pid] = {
+            "payment_id": pid,
+            "invoice_id": invoice_id,
+            "payment_status": "waiting",
+            "price_amount": inv["price_amount"],
+            "price_currency": inv.get("price_currency") or "usd",
+            "pay_amount": round(float(inv["price_amount"]) * 62500.0, 8),
+            "pay_currency": currency,
+            "actually_paid": 0.0,
+            "outcome_amount": 0.0,
+            "outcome_currency": "usd",
+            "order_id": inv.get("order_id") or "",
+        }
+        return pid
+
+    async def list_payments_by_invoice(
+        self, invoice_id: str, *, limit: int = 10
+    ) -> list[NpPayment]:
+        """v1.6.0: GET /payment/?invoiceId=… del mock: pagos de la factura."""
+        inv = self._invoices.get(invoice_id)
+        if not inv or not inv.get("payment_id"):
+            return []
+        pay = dict(self._payments[inv["payment_id"]])
+        return [
+            NpPayment(
+                payment_id=pay["payment_id"],
+                invoice_id=invoice_id,
+                payment_status=pay.get("payment_status"),
+                status=pay.get("payment_status"),
+                price_amount=pay.get("price_amount"),
+                price_currency=pay.get("price_currency"),
+                pay_amount=pay.get("pay_amount"),
+                pay_currency=pay.get("pay_currency"),
+                actually_paid=pay.get("actually_paid"),
+                outcome_amount=pay.get("outcome_amount"),
+                outcome_currency=pay.get("outcome_currency"),
+                order_id=pay.get("order_id"),
+                raw={"mock": True},
+            )
+        ]
 
     async def get_payment(self, payment_id: str) -> NpPayment:
         pay = self._payments.get(payment_id)
@@ -243,6 +303,10 @@ class MockNowPaymentsClient:
         inv = self._invoices.get(invoice_id)
         if not inv:
             raise KeyError(f"Factura mock inexistente: {invoice_id}")
+        # v1.6.0: si el pago aún no existe (moneda no elegida en la página),
+        # se materializa aquí como haría la pasarela al notificar.
+        if not inv.get("payment_id"):
+            self.choose_currency_on_page(invoice_id)
         pay = self._payments.get(inv["payment_id"], {})
         if actually_paid is not None:
             pay["actually_paid"] = float(actually_paid)

@@ -6,8 +6,7 @@ from aiogram.fsm.state import State, StatesGroup
 
 
 class PurchaseStates(StatesGroup):
-    waiting_quantity = State()
-    waiting_currency = State()
+    waiting_quantity = State()  # v1.6.0: waiting_currency fuera (moneda en la página)
 
 
 class DeliveryStates(StatesGroup):

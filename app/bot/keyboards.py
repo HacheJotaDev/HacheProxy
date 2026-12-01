@@ -48,7 +48,7 @@ class ConfCB(CallbackData, prefix="conf"):
 
 
 class OptCB(CallbackData, prefix="opt"):
-    action: str          # country|period|currency
+    action: str          # country|period (v1.6.0: currency fuera del bot)
     product_id: int = 0
     arg: str = ""
 
@@ -205,32 +205,13 @@ def period_keyboard(product_id: int, country: str, periods: list[int]) -> Inline
     rows.append([home_btn()])
     return kb(rows)
 
-
-def currency_keyboard(
-    product_id: int, currencies: list[str], allow_auto: bool = True
-) -> InlineKeyboardMarkup:
-    """Selección de criptomoneda de pago.
-
-    v1.2.0: `allow_auto=False` oculta «Elegir moneda al pagar». Sin
-    PUBLIC_BASE_URL no hay IPN y el pago se hace a una dirección directa,
-    que exige moneda explícita.
-    """
-    rows: list[list[InlineKeyboardButton]] = []
-    chunk: list[InlineKeyboardButton] = []
-    for c in currencies:
-        # v1.4.0 (BUG-05): el botón muestra MONEDA y RED (usdtbsc → USDT (BSC
-        # (BEP20))); el identificador que viaja a la API es el oficial exacto.
-        from app.money import currency_label
-        chunk.append(btn(currency_label(c), OptCB(action="currency", product_id=product_id, arg=c).pack()))
-        if len(chunk) == 3:
-            rows.append(chunk)
-            chunk = []
-    if chunk:
-        rows.append(chunk)
-    if allow_auto:
-        rows.append([btn("💱 Elegir moneda al pagar", OptCB(action="currency", product_id=product_id, arg="auto").pack())])
-    rows.append([btn("✕ Cancelar compra", MenuCB(action="cancel_flow").pack()), home_btn()])
-    return kb(rows)
+def currency_keyboard(*args, **kwargs):  # pragma: no cover — eliminada en v1.6.0
+    """ELIMINADA (v1.6.0): la criptomoneda se elige en la página de la
+    factura alojada de NOWPayments, no dentro de Telegram."""
+    raise NotImplementedError(
+        "v1.6.0: sin selector interno de criptomonedas — la moneda se elige "
+        "en la página de NOWPayments (POST /v1/invoice sin pay_currency)."
+    )
 
 
 def quantity_keyboard(product_id: int, value: int, min_q: int, max_q: int | None, unit: str) -> InlineKeyboardMarkup:

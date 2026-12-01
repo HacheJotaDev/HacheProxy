@@ -6,7 +6,6 @@ from sqlalchemy import select
 from app.db.models import LedgerEntry, Order, User
 from app.services import ledger as ledger_service
 from app.services.orders import LimitsExceeded, QuantityError
-from app.services.payments import MinAmountError, PaymentError
 
 
 @pytest.mark.asyncio
@@ -14,7 +13,7 @@ async def test_full_happy_path(env):
     """Catálogo → pedido → factura → pago verificado → aprovisionamiento → entrega."""
     from tests.conftest import make_paid_order, make_user, seed_catalog
 
-    product = await seed_catalog(env)
+    await seed_catalog(env)
     user = await make_user(env, 200)
     invoice_id, outcome = await make_paid_order(env, user, quantity=5, enable_live=True)
     assert outcome["status"] == "processed"
@@ -118,41 +117,43 @@ async def test_amount_limit_blocks(env):
 
 
 @pytest.mark.asyncio
-async def test_min_amount_for_selected_currency(env):
-    """Consulta dinámica de importes mínimos: pedido de 1.00 < mínimo 2.00 en BTC."""
+async def test_factura_sin_moneda_preasignada(env):
+    """v1.6.0: la factura se emite SIN moneda (se elige en la página de
+    NOWPayments): ya no hay mínimo por moneda gestionado dentro de Telegram
+    para pedidos por GB; cualquier importe pasa a la página alojada."""
     from tests.conftest import make_user, seed_catalog
 
     product = await seed_catalog(env)
     user = await make_user(env, 250)
     async with env.sm() as session:
         bundle = env.container.bundle(session)
+        # Un pedido de 1 GB ($2.00 en mock) y otro de 5 GB: ambos obtienen
+        # factura alojada sin moneda preasignada.
         order, _ = await bundle.orders.create_order(user, product, 1, terms_version="t")
-        with pytest.raises(MinAmountError):
-            await bundle.payments.create_invoice_for_order(order, pay_currency="btc")
-        # el monto de 1 pedido de 5 GB (2.00 USD según mock con 100%) sí pasa
+        payment = await bundle.payments.create_invoice_for_order(order)
+        assert payment.invoice_id and payment.invoice_url
+        assert payment.pay_currency is None
         order2, _ = await bundle.orders.create_order(user, product, 5, terms_version="t")
-        payment = await bundle.payments.create_invoice_for_order(order2, pay_currency="btc")
-        assert payment.pay_currency == "btc"
-        assert payment.invoice_url
+        payment2 = await bundle.payments.create_invoice_for_order(order2)
+        assert payment2.invoice_url and payment2.pay_currency is None
 
 
 @pytest.mark.asyncio
-async def test_disabled_currency_rejected(env):
+async def test_factura_hosted_sin_dominio_publico(env):
+    """v1.6.0: sin PUBLIC_BASE_URL la factura sigue siendo ALOJADA (nunca
+    directa): el gate de dominio desapareció con el pago directo."""
     from tests.conftest import make_user, seed_catalog
-    from app.services.settings_service import SettingsService
 
     product = await seed_catalog(env)
-    async with env.sm() as s:
-        await SettingsService(s, env.settings).set("nowpayments_enabled_currencies", ["usdt"])
-        await s.commit()
     user = await make_user(env, 260)
+    env.settings.public_base_url = ""
     async with env.sm() as session:
         bundle = env.container.bundle(session)
         order, _ = await bundle.orders.create_order(user, product, 5, terms_version="t")
-        with pytest.raises(PaymentError):
-            await bundle.payments.create_invoice_for_order(order, pay_currency="btc")
-        payment = await bundle.payments.create_invoice_for_order(order, pay_currency="usdt")
-        assert payment.pay_currency == "usdt"
+        payment = await bundle.payments.create_invoice_for_order(order)
+        assert payment.invoice_id
+        assert payment.invoice_url
+        assert payment.payment_id is None  # llega por IPN o por descubrimiento
 
 
 @pytest.mark.asyncio

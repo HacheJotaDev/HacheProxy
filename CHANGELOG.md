@@ -2,6 +2,54 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.6.0] — 2026-12-01
+
+Experiencia de pago con un solo formato: FACTURA ALOJADA de NOWPayments.
+Consultada la documentación oficial (colección API oficial de NOWPayments,
+documenter.getpostman.com/view/7907941/2s93JusNJt) para confirmar
+compatibilidad con la infraestructura actual.
+
+**Compatibilidad confirmada (API oficial):**
+- `POST /v1/invoice`: `pay_currency` es OPCIONAL («If not specified, can be
+  chosen on the invoice_url») y `ipn_callback_url` también; la respuesta
+  incluye `invoice_url`, el enlace individual de pago. → Factura alojada
+  SIEMPRE, con o sin dominio público.
+- `GET /v1/payment/?invoiceId={id}`: parámetro oficial `invoiceId`
+  («filtering payments by certain invoice ID»). → El pago de una factura se
+  puede DESCUBRIR y verificar por consulta SIN IPN. (GET /v1/invoice/{id}
+  sigue sin existir — v1.2.0, 404 verificado en ambos entornos.)
+
+**Limitación real identificada (documentada antes de implementar):**
+- Sin `PUBLIC_BASE_URL` no hay IPN (webhook push de NOWPayments): la
+  confirmación del pago llega al pulsar «🔄 Ya pagué» o en la conciliación
+  periódica (`RECONCILE_INTERVAL_MINUTES`), no en el instante. En el VPS de
+  producción con dominio público el IPN firmado sigue completando pedidos
+  automáticamente. Si la API rechazase el listado por factura, «Ya pagué»
+  muestra la nota «Todavía no consta actividad de pago» sin excepciones.
+
+**Cambios:**
+- Factura alojada SIEMPRE con enlace individual + botón «💳 Pagar ahora»
+  (antes: sin dominio público el bot emitía pagos directos con dirección de
+  wallet e instrucciones de transferencia dentro de Telegram — eliminado).
+- ELIMINADO el selector interno de criptomonedas (pantalla, teclado, FSM y
+  control de importe mínimo por moneda): la criptomoneda se elige en la
+  página de NOWPayments; los diagnósticos de monedas del comercio quedan
+  en Mantenimiento → Monedas (admin).
+- Verificación sin IPN: «Ya pagué» y el conciliador periódico descubren el
+  pago por `GET /payment/?invoiceId=…` y aplican el estado con la
+  verificación oficial `GET /payment/{payment_id}`.
+- Cliente NOWPayments: nuevo `list_payments_by_invoice` (solo lectura,
+  añadido a la lista blanca de endpoints autorizados).
+- Rediseño v1.5.0 intacto: menú minimal, factura estilo BotUlp, soporte
+  directo, condiciones al aceptar, «Cambiar plan». Controles comerciales,
+  gates de pre-activación, saldo del proveedor, revisión administrativa y
+  anti-abuso intactos. Sin migraciones, sin tocar precios, pedidos
+  históricos, credenciales ni volúmenes.
+- Suite: **225 passed + 1 skipped** (218 adaptadas + 7 regresiones nuevas
+  de v1.6.0: factura alojada con y sin dominio, sin direcciones/selectores,
+  descubrimiento por invoiceId en «Ya pagué» y conciliador, API caída sin
+  crash, callbacks obsoletos de moneda, IPN intacto).
+
 ## [1.5.0] — 2026-12-01
 
 Rediseño integral de la experiencia de usuario (estilo BotUlp, identidad

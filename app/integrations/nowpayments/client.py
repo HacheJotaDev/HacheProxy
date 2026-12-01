@@ -173,11 +173,59 @@ class NowPaymentsClient:
             raw=data,
         )
 
+    async def list_payments_by_invoice(
+        self, invoice_id: str, *, limit: int = 10
+    ) -> list[NpPayment]:
+        """v1.6.0: GET /v1/payment/?invoiceId={id} (parámetro oficial:
+        «filtering payments by certain invoice ID»).
+
+        Devuelve los pagos de una factura alojada, del más reciente al más
+        antiguo. Es la vía de verificación SIN IPN: cuando el cliente elige
+        la criptomoneda en la página de NOWPayments se crea el pago y esta
+        consulta lo localiza sin esperar el webhook.
+        """
+        params = {
+            "invoiceId": str(invoice_id),
+            "limit": max(1, min(int(limit), 500)),
+            "sortBy": "created_at",
+            "orderBy": "desc",
+            "page": 0,
+        }
+        data = await self._request("GET", "/payment/", params=params)
+        rows = []
+        if isinstance(data, dict):
+            rows = data.get("data") or []
+        elif isinstance(data, list):
+            rows = data
+        out: list[NpPayment] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            out.append(
+                NpPayment(
+                    payment_id=str(row.get("payment_id") or "") or None,
+                    invoice_id=row.get("invoice_id") and str(row["invoice_id"]),
+                    payment_status=row.get("payment_status"),
+                    status=row.get("payment_status"),
+                    price_amount=row.get("price_amount"),
+                    price_currency=row.get("price_currency"),
+                    pay_amount=row.get("pay_amount"),
+                    pay_currency=row.get("pay_currency"),
+                    actually_paid=row.get("actually_paid"),
+                    outcome_amount=row.get("outcome_amount"),
+                    outcome_currency=row.get("outcome_currency"),
+                    order_id=row.get("order_id"),
+                    raw=row,
+                )
+            )
+        return out
+
     async def get_invoice(self, invoice_id: str) -> NpPayment:  # pragma: no cover
         """ELIMINADO (v1.2.0): GET /v1/invoice/{id} no existe en la API real
         (404 «Endpoint not found» en ambos entornos, verificado 2026-11-30).
-        El estado de una factura alojada se conoce por IPN (payment_id) y se
-        verifica con GET /payment/{payment_id}."""
+        El estado de una factura alojada se conoce por IPN (payment_id),
+        por GET /payment/?invoiceId={id} (v1.6.0) y se verifica con
+        GET /payment/{payment_id}."""
         raise NpError(
             "NOWPayments: GET /invoice/{id} no existe en la API real (v1.2.0); "
             "usa GET /payment/{payment_id}",

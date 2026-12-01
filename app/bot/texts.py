@@ -39,13 +39,6 @@ LIVE_DISABLED_NOTE = (
 # v1.4.0 (BUG-01): etiqueta de coste sin verificar — jamás se muestra $0.00.
 PRICE_PENDING = "Precio pendiente de verificar"
 
-# v1.4.0 (BUG-04): sin monedas de pago disponibles (causa en Mantenimiento).
-NO_COINS_TEXT = (
-    "⛔ Temporalmente no hay criptomonedas de pago disponibles.\n\n"
-    "No se ha creado ningún pedido ni se ha cobrado nada. "
-    "Inténtalo de nuevo más tarde o escríbenos por soporte."
-)
-
 STORE_PREACTIVATION = (
     "🛠 <b>Pre-activación</b>\n\n"
     "La tienda todavía no acepta pagos: no se ha creado ningún pedido ni se ha "

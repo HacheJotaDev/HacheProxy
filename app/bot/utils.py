@@ -139,7 +139,7 @@ def fmt_order(order: Order, include_status: bool = True, product_name: str | Non
 
 
 def fmt_factura(order: Order, payment, product_name: str | None = None) -> str:
-    """v1.5.0: factura estilo BotUlp (interfaz de facturas alojadas).
+    """v1.6.0: factura alojada de NOWPayments — mensaje estilo BotUlp.
 
     💳 Factura de pago
 
@@ -149,14 +149,13 @@ def fmt_factura(order: Order, payment, product_name: str | None = None) -> str:
 
     El pago será verificado antes de procesar tu pedido.
 
-    En pago directo (sin página alojada) se añaden moneda, dirección y el
-    importe exacto en cripto: sin esos datos el cliente no puede pagar.
+    El enlace individual de pago vive en el botón «💳 Pagar ahora» (la
+    página de NOWPayments). NADA de direcciones de wallet, importes en
+    cripto ni instrucciones de transferencia dentro de Telegram: la
+    criptomoneda se elige en la propia página de la factura.
     """
     from app.bot import texts
 
-    is_direct = not payment.invoice_url
-    raw = getattr(payment, "raw_payload", None) or {}
-    coin = currency_label(payment.pay_currency or "") if payment.pay_currency else ""
     lines = [
         "<b>💳 Factura de pago</b>",
         "",
@@ -168,26 +167,8 @@ def fmt_factura(order: Order, payment, product_name: str | None = None) -> str:
     if order.period_days:
         lines.append(f"🗓 Periodo: <b>{order.period_days} días</b>")
     lines.append(f"💰 Importe: <b>{fmt_usd(int(payment.price_amount_usd_cents))} USD</b>")
-    if coin:
-        lines.append(f"💱 Moneda: <b>{esc(coin)}</b>")
-    if is_direct:
-        address = raw.get("pay_address")
-        pay_amount = raw.get("pay_amount")
-        if address:
-            lines += [
-                "",
-                f"📍 Dirección de pago:\n<code>{esc(str(address))}</code>",
-            ]
-        if pay_amount is not None:
-            # Monedas con red (usdcarc20 → «USDCARC20 (USDC (ARC20))») la
-            # muestran; nativas (BTC) no duplican el paréntesis.
-            suffix = ""
-            if coin and coin.upper() != (payment.pay_currency or "").upper():
-                suffix = f" ({esc(coin)})"
-            lines.append(
-                f"📌 Envía exactamente <b>{esc(str(pay_amount))} "
-                f"{esc((payment.pay_currency or '').upper())}</b>{suffix}"
-            )
+    if payment.pay_currency:
+        lines.append(f"💱 Moneda: <b>{esc(currency_label(payment.pay_currency))}</b>")
     lines += [
         "",
         texts.FACTURA_NOTE,

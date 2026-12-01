@@ -1,12 +1,13 @@
 """Regresiones v1.2.0: pago directo sin dominio, puertas comerciales y
 catálogo demo/comercial.
 
-Contexto (verificado contra las APIs reales, solo lectura):
-- GET /v1/invoice/{id} NO existe: el estado de una factura alojada solo se
-  conoce por IPN (payment_id) o por GET /payment/{payment_id}.
-- Sin PUBLIC_BASE_URL no hay IPN → el bot emite PAGOS DIRECTOS (POST
-  /v1/payment) que devuelven payment_id + pay_address: conciliables por
-  consulta, sin webhooks ni dominio.
+Contexto (documentación oficial de NOWPayments + HProxy, solo lectura):
+- POST /v1/invoice: `pay_currency` e `ipn_callback_url` son OPCIONALES; la
+  respuesta trae `invoice_url` (enlace individual). La criptomoneda se elige
+  en la PÁGINA de la factura, no dentro de Telegram (v1.6.0).
+- GET /v1/payment/?invoiceId={id} (parámetro oficial): descubre el pago de
+  una factura SIN IPN → verificación por consulta sin dominio público.
+- GET /v1/invoice/{id} sigue sin existir (v1.2.0, 404 verificado).
 - La spec oficial de HProxy (hproxy.com/api/v1/openapi.json) define botShelf
   (productos fuera del estante del bot), price_changed (409, nada cobrado),
   already_applied (409 de crédito = éxito idempotente) y get_me (sondeo
@@ -21,21 +22,22 @@ from sqlalchemy import func, select
 from app.db.models import Order, Payment, Product
 from app.integrations.hproxy.mock import MockHProxyClient
 from app.integrations.hproxy.schemas import HProxyError
-from app.services.payments import CurrencyRequiredError
 from app.services.orders import OrderError
 from tests.conftest import make_user, seed_catalog
 from tests.integration.tg_client import make_client
 
 
-async def _walk_to_currency_screen(client):
+async def _walk_to_factura(client):
+    """v1.6.0: al aceptar los términos se genera DIRECTAMENTE la factura
+    alojada (la criptomoneda se elige en la página de NOWPayments)."""
     await client.press("Comprar proxies")
     await client.press("Residencial")
     await client.press("Residencial Lite")
     await client.press("Elegir cantidad")
-    for _ in range(4):  # 5 GB: supera el importe mínimo ($2.00) del mock
+    for _ in range(4):  # 5 GB
         await client.press("+")
     await client.press("Cotizar")
-    await client.press("Acepto")  # términos → pantalla de moneda
+    await client.press("Acepto")  # términos → factura alojada
 
 
 async def _enable_currencies(env, currencies=("btc", "eth")):
@@ -48,80 +50,100 @@ async def _enable_currencies(env, currencies=("btc", "eth")):
         await session.commit()
 
 
-async def test_pago_directo_sin_dominio_flujo_completo(env, monkeypatch):
-    """Sin PUBLIC_BASE_URL: sin «auto», pago directo con dirección, verificable."""
+async def test_sin_dominio_factura_alojada_y_descubrimiento(env, monkeypatch):
+    """v1.6.0: sin PUBLIC_BASE_URL la factura es ALOJADA igualmente, con su
+    enlace individual («💳 Pagar ahora») y SIN direcciones de wallet ni
+    instrucciones de transferencia dentro de Telegram; el pago se descubre
+    por consulta (GET /payment/?invoiceId=…) al pulsar «Ya pagué»."""
     await seed_catalog(env)
-    await _enable_currencies(env)
     env.settings.public_base_url = ""  # sin dominio público: sin IPN
+    # La página alojada real: el pago NO existe hasta elegir la criptomoneda
+    env.np.defer_invoice_payment = True
 
     client = await make_client(env, monkeypatch, 600)
     await client.start()
-    await _walk_to_currency_screen(client)
-    assert "Elige la criptomoneda de pago" in client.text()
-    # Sin dominio NO se ofrece «Elegir moneda al pagar» (auto): el pago
-    # directo exige moneda explícita.
-    assert "Elegir moneda al pagar" not in client.raw_text()
-    assert "Se generará tu factura" in client.text()
+    await _walk_to_factura(client)
 
-    await client.press("BTC")
+    # Factura alojada: enlace en el botón y sin NADA de direcciones de wallet
+    # ni instrucciones de transferencia dentro de Telegram.
     assert "Factura de pago" in client.text()
-    assert "Dirección de pago" in client.text()
-    assert "Dirección de pago" in client.text()
-    assert "Envía exactamente" in client.text()
-    assert "Abrir página de pago" not in client.raw_text()
+    assert "Dirección de pago" not in client.text()
+    assert "Envía exactamente" not in client.text()
+    pay_now = [b for b in client.buttons() if b.get("url")]
+    assert len(pay_now) == 1 and "Pagar ahora" in pay_now[0]["text"]
+    # Ni selector de criptomonedas ni pantalla previa: la moneda se elige
+    # en la página de NOWPayments, no en Telegram.
+    assert "Elige la criptomoneda" not in client.text()
 
-    # El pago trae payment_id desde su creación: conciliable sin webhooks
     async with env.sm() as session:
         payment = (await session.execute(select(Payment))).scalar_one()
-        assert payment.payment_id
-        assert payment.invoice_id is None
-        assert payment.invoice_url is None
-        pid = payment.payment_id
+        assert payment.invoice_id
+        assert payment.invoice_url
+        assert payment.payment_id is None  # aún sin elegir moneda en la página
+        invoice_id = payment.invoice_id
         order_id = payment.order_id
 
-    # «Verificar pago» antes de pagar: sin confirmación, pedido intacto
+    # Antes de elegir moneda en la página: sin actividad de pago (pedido intacto)
     await client.press("Ya pagué")
+    assert "Todavía no consta actividad de pago" in client.text()
     async with env.sm() as session:
-        order = await session.get(Order, order_id)
-        assert order.status == "awaiting_payment"
+        assert (await session.get(Order, order_id)).status == "awaiting_payment"
 
-    # La red confirma el pago (sin IPN): la consulta oficial lo detecta
+    # El cliente elige la criptomoneda EN LA PÁGINA y paga (sin IPN):
+    pid = env.np.choose_currency_on_page(invoice_id, "btc")
     env.np.settle_payment(pid, "finished")
+
+    # «Ya pagué» descubre el pago por invoiceId y verifica con la API oficial
     await client.press("Actualizar estado")
     async with env.sm() as session:
         order = await session.get(Order, order_id)
         assert order.status == "completed"
         payment = (await session.execute(select(Payment))).scalar_one()
+        assert payment.payment_id == pid
         assert payment.payment_status == "finished"
+        assert payment.pay_currency == "btc"
 
 
-async def test_pago_directo_recuperado_por_conciliador_tras_reinicio(env):
-    """Sin dominio ni IPN: un reinicio no pierde el pago (conciliación por consulta)."""
+async def test_conciliador_descubre_pago_por_invoice_id(env):
+    """v1.6.0: sin dominio ni IPN, el conciliador periódico DESCUBRE el pago de
+    una factura alojada por consulta (GET /payment/?invoiceId=…): un reinicio
+    no pierde la entrega aunque el cliente nunca pulse «Ya pagué»."""
     from app.services.scheduler import Reconciler
 
     await seed_catalog(env)
     user = await make_user(env, 610)
     env.settings.public_base_url = ""
+    env.np.defer_invoice_payment = True
     async with env.sm() as session:
         await env.container.bundle(session).settings_svc.set("live_orders_enabled", True)
         bundle = env.container.bundle(session)
-        order, _ = await bundle.orders.create_order(user, await bundle.catalog.get_by_provider_id("residential-lite"), 5, terms_version="t")
-        payment = await bundle.payments.create_invoice_for_order(order, "btc")
+        order, _ = await bundle.orders.create_order(
+            user, await bundle.catalog.get_by_provider_id("residential-lite"), 5, terms_version="t"
+        )
+        payment = await bundle.payments.create_invoice_for_order(order)
         await session.commit()
-        pid, order_id = payment.payment_id, order.id
+        assert payment.invoice_id and payment.payment_id is None
+        order_id = order.id
 
-    # El cliente paga mientras el bot está caído; al arrancar, concilia
+    # El cliente elige la criptomoneda en la página y paga mientras el bot
+    # está caído; al arrancar, el conciliador lo descubre y concilia.
+    pid = env.np.choose_currency_on_page(payment.invoice_id, "usdtbsc")
     env.np.settle_payment(pid, "finished")
     report = await Reconciler(env.container).tick()
-    assert report["payments"]["checked"] >= 1
+    assert report["payments"]["discovered"] >= 1
     assert report["payments"]["paid"] >= 1
     async with env.sm() as session:
         order = await session.get(Order, order_id)
         assert order.status == "completed"
+        row = (await session.execute(select(Payment))).scalar_one()
+        assert row.payment_id == pid
+        assert row.pay_currency == "usdtbsc"
 
 
-async def test_moneda_obligatoria_sin_dominio_a_nivel_servicio(env):
-    """Sin dominio, «auto» se rechaza claramente y no deja pedidos colgados."""
+async def test_sin_dominio_factura_alojada_sin_moneda_a_nivel_servicio(env):
+    """v1.6.0: sin dominio, la factura SE EMITE alojada y SIN moneda (se elige
+    en la página de NOWPayments): ya no existe el pago directo ni la moneda
+    obligatoria. Un solo Payment, hosted, sin payment_id previo a la página."""
     await seed_catalog(env)
     user = await make_user(env, 611)
     env.settings.public_base_url = ""
@@ -129,14 +151,14 @@ async def test_moneda_obligatoria_sin_dominio_a_nivel_servicio(env):
         bundle = env.container.bundle(session)
         product = await bundle.catalog.get_by_provider_id("residential-lite")
         order, _ = await bundle.orders.create_order(user, product, 5, terms_version="t")
-        with pytest.raises(CurrencyRequiredError):
-            await bundle.payments.create_invoice_for_order(order, None)
-        # Ningún pago a medias: el pedido sigue esperando y sin facturas
-        assert (await session.execute(select(func.count(Payment.id)))).scalar_one() == 0
-        # Con moneda explícita sí funciona, y reutiliza el mismo pedido
-        payment = await bundle.payments.create_invoice_for_order(order, "btc")
-        assert payment.payment_id
+        # Llamada SIN moneda (la única forma desde v1.6.0): funciona incluso
+        # sin dominio público — la factura alojada no necesita IPN.
+        payment = await bundle.payments.create_invoice_for_order(order)
         await session.commit()
+        assert payment.invoice_id          # factura alojada (no pago directo)
+        assert payment.invoice_url         # enlace individual de pago
+        assert payment.payment_id is None   # aún sin elegir moneda en la página
+        assert payment.pay_currency is None
         assert (await session.execute(select(func.count(Payment.id)))).scalar_one() == 1
         assert order.status == "awaiting_payment"
 
@@ -259,32 +281,32 @@ async def test_mantenimiento_etiqueta_saldo_simulado_y_entorno(env, monkeypatch)
     assert "api-sandbox.nowpayments.io" in admin.text()
 
 
-async def test_sin_monedas_configuradas_el_selector_usa_las_de_la_pasarela(env, monkeypatch):
-    """v1.2.1: sin lista de monedas propia y sin dominio, el selector de moneda
-    usa las monedas del comercio según la pasarela (GET /merchant/coins, solo
-    lectura): la primera compra no queda en callejón sin salida."""
+async def test_sin_monedas_configuradas_la_compra_funciona(env, monkeypatch):
+    """v1.6.0: sin lista de monedas propia (ni del comercio) y sin dominio, la
+    compra NO se atasca: la factura alojada se genera igualmente y la
+    criptomoneda se elige en la página de NOWPayments (las monedas del
+    comercio se gestionan en el panel de NOWPayments, no en el bot)."""
     await seed_catalog(env)
-    env.settings.public_base_url = ""  # sin dominio → pago directo
+    env.settings.public_base_url = ""
     # SIN _enable_currencies: la tienda no tiene monedas configuradas
 
     client = await make_client(env, monkeypatch, 620)
     await client.start()
-    await _walk_to_currency_screen(client)
-    assert "Elige la criptomoneda de pago" in client.text()
-    assert "Elegir moneda al pagar" not in client.raw_text()  # sin «auto»
+    await _walk_to_factura(client)
 
-    # El selector ofrece las monedas del comercio (mock: btc/eth/usdt/usdc/xmr/ton)
-    await client.press("BTC")
+    # Sin pantallas intermedias: factura alojada con su enlace individual.
     assert "Factura de pago" in client.text()
-    assert "Dirección de pago" in client.text()
-    assert "Dirección de pago" in client.text()
+    pay_now = [b for b in client.buttons() if b.get("url")]
+    assert len(pay_now) == 1 and "Pagar ahora" in pay_now[0]["text"]
+    assert "Dirección de pago" not in client.text()
 
     async with env.sm() as session:
         payment = (await session.execute(select(Payment))).scalar_one()
-        assert payment.payment_id  # directo: consultable sin webhooks
-        env.np.settle_payment(payment.payment_id, "finished")
+        assert payment.invoice_id
+        pid = env.np.choose_currency_on_page(payment.invoice_id, "btc")
+        env.np.settle_payment(pid, "finished")
 
     await client.press("Ya pagué")
     async with env.sm() as session:
-        order = (await session.get(Order, payment.order_id))
+        order = await session.get(Order, payment.order_id)
         assert order.status == "completed"

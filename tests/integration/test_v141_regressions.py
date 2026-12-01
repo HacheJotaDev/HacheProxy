@@ -212,8 +212,11 @@ async def test_vista_de_monedas_no_informa_cero_ante_error_de_lectura(env, monke
     env.np.merchant_coins_mode = "dict"
 
 
-async def test_callejon_de_compra_con_error_de_lectura_avisa_bien(env, monkeypatch):
-    """Ante un error de interpretación el admin recibe la causa exacta."""
+async def test_error_de_lectura_de_monedas_no_bloquea_la_compra(env, monkeypatch):
+    """v1.6.0: una respuesta ilegible de /merchant/coins ya NO puede dejar la
+    compra en callejón: la factura alojada se genera sin depender de ninguna
+    lista de monedas (la moneda se elige en la página de NOWPayments). El
+    diagnóstico de monedas sigue disponible en Mantenimiento → Monedas."""
     await seed_catalog(env)
     env.settings.public_base_url = ""
     env.np.merchant_coins_mode = "unknown"
@@ -225,15 +228,18 @@ async def test_callejon_de_compra_con_error_de_lectura_avisa_bien(env, monkeypat
     await client.press("Elegir cantidad")
     await client.press("Cotizar")
     await client.press("Acepto")
-    assert "no hay criptomonedas de pago disponibles" in client.text()
-    alerts = [m for m in env.notifier.admin_messages if "Selector de moneda sin salida" in m]
-    assert alerts and "no se pudo interpretar" in alerts[0]
-    assert "ilegibles, no necesariamente cero" in alerts[0]
+    # Factura alojada directa: sin callejón ni dependencia de listas de monedas
+    assert "Factura de pago" in client.text()
+    pay_now = [b for b in client.buttons() if b.get("url")]
+    assert len(pay_now) == 1 and "Pagar ahora" in pay_now[0]["text"]
     env.np.merchant_coins_mode = "dict"
 
 
-async def test_flujo_de_pago_con_la_lista_real_del_comercio(env, monkeypatch):
-    """Con las 9 monedas reales el selector funciona y ninguna se pierde."""
+async def test_lista_real_del_comercio_no_aparece_en_telegram(env, monkeypatch):
+    """v1.6.0: las monedas reales del comercio (forma «selected» de
+    /merchant/coins) ya no se muestran como botones en Telegram: la
+    criptomoneda se elige en la página de la factura alojada y ninguna
+    pantalla del bot depende de la lista (v1.4.1 las mostraba)."""
     await seed_catalog(env)
     env.settings.public_base_url = ""
     env.np.merchant_coins_mode = "selected"
@@ -243,31 +249,21 @@ async def test_flujo_de_pago_con_la_lista_real_del_comercio(env, monkeypatch):
     await client.press("Residencial")
     await client.press("Residencial Lite")
     await client.press("Elegir cantidad")
-    # Cantidad 5 (total $4): por debajo del mínimo de la pasarela ($2) el
-    # pedido se rechaza correctamente — con 1 GB no llega al mínimo.
-    await client.press("+")
-    await client.press("+")
-    await client.press("+")
-    await client.press("+")
+    for _ in range(4):  # 5 GB
+        await client.press("+")
     await client.press("Cotizar")
     await client.press("Acepto")
-    # Las 9 monedas reales, con la red identificada en el botón.
-    labels = [b.get("text") or "" for b in client.buttons()]
-    assert any("USDC (ARC20)" in t for t in labels), labels
-    assert any("USDT (opBNB)" in t for t in labels), labels
-    assert any("OKB" == t for t in labels), labels
-    # El identificador que viaja a la API es el canónico en minúsculas.
-    datas = [b.get("callback_data") or "" for b in client.buttons()]
-    assert any(":usdcarc20" in d for d in datas), datas
-    # Elegir USDC (ARC20): factura directa emitida con el mismo identificador.
-    await client.press("USDC (ARC20)")
+    # Factura alojada inmediata: ninguna de las 9 monedas reales aparece
+    # como botón de Telegram (ni monedas ni redes).
     assert "Factura de pago" in client.text()
-    assert "Dirección de pago" in client.text()
-    assert "USDC (ARC20)" in client.text()
+    labels = [b.get("text") or "" for b in client.buttons()]
+    assert not any("USDC" in t or "USDT" in t or t == "OKB" for t in labels), labels
+    # La lista real del comercio sigue legible para diagnóstico (solo lectura):
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        merchant = await bundle.payments.merchant_currencies_safe()
+        assert "usdcarc20" in merchant and "usdtopbnb" in merchant and "okb" in merchant
     env.np.merchant_coins_mode = "dict"
-
-
-# ==================================== producto pendiente: causa por producto
 
 
 async def test_producto_pendiente_nombra_causa_y_reintenta_pais(env):

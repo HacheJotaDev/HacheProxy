@@ -183,6 +183,9 @@ async def test_manual_check_uses_official_api(env):
 
     product = await seed_catalog(env)
     user = await make_user(env, 350)
+    # v1.6.0: la página alojada real no crea el pago hasta que el cliente
+    # elige la criptomoneda en ella — el mock lo modela con este flag.
+    env.np.defer_invoice_payment = True
     async with env.sm() as session:
         bundle = env.container.bundle(session)
         order, _ = await bundle.orders.create_order(user, product, 5, terms_version="t")
@@ -191,9 +194,9 @@ async def test_manual_check_uses_official_api(env):
         order_id = order.id
         payment = (await session.execute(select(Payment))).scalar_one()
 
-    # v1.2.0: GET /invoice/{id} no existe en la API real. Mientras no llegue
-    # el primer IPN (el cliente aún no eligió moneda), no hay payment_id y no
-    # hay nada consultable.
+    # v1.6.0: mientras el cliente no elija moneda en la página de la factura
+    # (ni llegue el primer IPN), no hay payment_id ni pago consultable por
+    # GET /payment/?invoiceId=…
     async with env.sm() as session:
         bundle = env.container.bundle(session)
         order = await session.get(Order, order_id)

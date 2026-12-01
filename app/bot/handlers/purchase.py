@@ -31,7 +31,6 @@ from app.bot.keyboards import (
     categories_keyboard,
     confirm_keyboard,
     country_keyboard,
-    currency_keyboard,
     invoice_keyboard,
     main_menu,
     order_cancelled_keyboard,
@@ -48,8 +47,6 @@ from app.logging_setup import get_logger
 from app.services.orders import LimitsExceeded, OrderError, QuantityError
 from app.services.pricing import BelowMinProfit, PricingError
 from app.services.payments import (
-    CurrencyRequiredError,
-    MinAmountError,
     PaymentAuthError,
     PaymentError,
     PaymentsDisabledError,
@@ -376,73 +373,16 @@ async def accept_terms(call: CallbackQuery, callback_data: ConfCB, bundle, user,
         await call.answer()
         return
 
-    currencies = await bundle.settings_svc.get_enabled_currencies()
-    # v1.2.0: sin PUBLIC_BASE_URL no hay IPN; el pago se hace a una dirección
-    # directa y exige moneda explícita (sin «auto»).
-    has_public_url = bool(bundle.settings.public_base_url)
-    if not currencies and not has_public_url:
-        # Sin lista propia configurada y sin dominio (pago directo): se ofrecen
-        # las monedas que acepta la cuenta según la pasarela (solo lectura).
-        currencies = await bundle.payments.merchant_currencies_safe()
-    if currencies:
-        await state.set_state(PurchaseStates.waiting_currency)
-        # v1.5.0: texto breve y comercial — los detalles técnicos del modo
-        # de pago (página alojada vs dirección directa) no son para el cliente.
-        await safe_edit(
-            call.message,
-            "<b>💱 Elige la criptomoneda de pago</b>\n\n"
-            "Se generará tu factura en la moneda que elijas:",
-            currency_keyboard(product.id, currencies, allow_auto=has_public_url),
-        )
-        await call.answer()
-        return
-    if not has_public_url:
-        # v1.4.0 (BUG-04): sin monedas disponibles en ningún sitio: sin salida.
-        # Sin crear ningún pedido, se avisa al admin con el diagnóstico EXACTO
-        # (lista vacía real del comercio vs error HTTP vs red caída) — la
-        # consulta es de solo lectura y no toca ajustes de la cuenta.
-        diag = await bundle.payments.diagnose_coins()
-        conclusion = {
-            "ok": "la pasarela reporta monedas; revisa la lista propia de la tienda",
-            "empty_merchant_coins": "NOWPayments responde pero el COMERCIO no tiene monedas habilitadas: actívalas en el panel de NOWPayments (Coin settings)",
-            "merchant_coins_parse_error": (
-                "NOWPayments respondió pero la respuesta no se pudo interpretar "
-                f"({diag['merchant']['error']}) — monedas ilegibles, no necesariamente cero"
-            ),
-            "merchant_coins_error": f"GET /merchant/coins falló ({diag['merchant']['error']})",
-            "api_unreachable": "la API de NOWPayments no responde (error de red o HTTP)",
-        }.get(diag["conclusion"], diag["conclusion"])
-        logger.warning("Selector de moneda sin salida: %s", conclusion)
-        await bundle.notifier.admin_alert(
-            f"⚠️ Selector de moneda sin salida para un cliente: {conclusion}. "
-            f"Monedas del comercio: {diag['merchant']['count']}. "
-            f"Diagnóstico en Mantenimiento → Monedas."
-        )
-        await safe_edit(call.message, texts.NO_COINS_TEXT, back_home())
-        await call.answer()
-        return
-    await _create_order_and_invoice(call, bundle, state, user, product, sel, None)
-
-
-@router.callback_query(OptCB.filter(F.action == "currency"))
-async def currency_chosen(call: CallbackQuery, callback_data: OptCB, bundle, user, state: FSMContext):
-    data = await state.get_data()
-    sel = data.get("sel") or {}
-    if sel.get("product_id") != callback_data.product_id:
-        await safe_edit(call.message, texts.SELECTION_EXPIRED, reply_markup=back_home())
-        await call.answer()
-        return
-    product = await bundle.catalog.get(int(sel["product_id"]))
-    if product is None:
-        await safe_edit(call.message, texts.NOT_AVAILABLE, reply_markup=back_home())
-        await call.answer()
-        return
-    pay_currency = None if callback_data.arg == "auto" else callback_data.arg
-    await _create_order_and_invoice(call, bundle, state, user, product, sel, pay_currency)
+    # v1.6.0: SIN selector interno de criptomonedas. La documentación
+    # oficial de NOWPayments marca `pay_currency` como opcional ("If not
+    # specified, can be chosen on the invoice_url"): la moneda se elige en
+    # la página de la factura alojada y aquí se genera directamente la
+    # factura con su enlace individual de pago («💳 Pagar ahora»).
+    await _create_order_and_invoice(call, bundle, state, user, product, sel)
 
 
 async def _create_order_and_invoice(
-    call: CallbackQuery, bundle, state: FSMContext, user, product: Product, sel: dict, pay_currency: str | None
+    call: CallbackQuery, bundle, state: FSMContext, user, product: Product, sel: dict
 ) -> None:
     from app.services.users import accept_terms as save_acceptance
 
@@ -465,7 +405,7 @@ async def _create_order_and_invoice(
         # v1.1 (BUG-124): la aceptación de términos es una corrutina; en 1.0.x
         # se llamaba sin await, con lo que NUNCA se guardaba en la base de datos.
         await save_acceptance(bundle.session, user, order.terms_version)
-        payment = await bundle.payments.create_invoice_for_order(order, pay_currency)
+        payment = await bundle.payments.create_invoice_for_order(order)
     except BelowMinProfit as exc:
         await bundle.notifier.admin_alert(f"⚠️ {exc}")
         await safe_edit(call.message, "Operación detenida por control de rentabilidad. Inténtalo más tarde.",
@@ -478,39 +418,6 @@ async def _create_order_and_invoice(
         return
     except QuantityError as exc:
         await safe_edit(call.message, f"⛔ {esc(str(exc))}", reply_markup=back_home())
-        await call.answer()
-        return
-    except MinAmountError as exc:
-        # v1.1: antes este aviso dejaba la compra sin salida posible; ahora
-        # vuelve a mostrarse la selección de moneda para elegir otra.
-        currencies = await bundle.settings_svc.get_enabled_currencies()
-        has_public_url = bool(bundle.settings.public_base_url)
-        if not currencies and not has_public_url:
-            # Sin lista propia y sin dominio: monedas de la pasarela (solo lectura)
-            currencies = await bundle.payments.merchant_currencies_safe()
-        suffix = (
-            "Puedes elegir otra criptomoneda o dejar que se determine al abrir la factura:"
-            if has_public_url
-            else "Puedes elegir otra criptomoneda o aumentar la cantidad:"
-        )
-        await safe_edit(
-            call.message,
-            f"ℹ️ {esc(str(exc))}\n\n{suffix}",
-            currency_keyboard(int(sel["product_id"]), currencies, allow_auto=has_public_url) if currencies else back_home(),
-        )
-        await call.answer()
-        return
-    except CurrencyRequiredError as exc:
-        # v1.2.0: sin PUBLIC_BASE_URL no hay IPN: pago directo con dirección
-        # fija y moneda explícita obligatoria (no existe «auto»).
-        currencies = await bundle.settings_svc.get_enabled_currencies()
-        if not currencies:
-            currencies = await bundle.payments.merchant_currencies_safe()
-        await safe_edit(
-            call.message,
-            f"ℹ️ {esc(str(exc))}",
-            currency_keyboard(int(sel["product_id"]), currencies, allow_auto=False) if currencies else back_home(),
-        )
         await call.answer()
         return
     except OrderError as exc:

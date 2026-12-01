@@ -85,36 +85,33 @@ async def test_factura_hospedada_estilo_botulp(env, monkeypatch):
     assert len(pay_now) == 1 and "Pagar ahora" in pay_now[0]["text"]
 
 
-async def test_factura_directa_estilo_botulp(env, monkeypatch):
-    """Pago directo (sin página): los datos de pago van en el mensaje."""
-    from app.services.settings_service import SettingsService
-
+async def test_factura_alojada_tambien_sin_dominio_publico(env, monkeypatch):
+    """v1.6.0: sin PUBLIC_BASE_URL la factura sigue siendo ALOJADA, con el
+    mismo mensaje y la misma distribución de botones — incluido «💳 Pagar
+    ahora» con el enlace individual. Sin direcciones de wallet ni
+    instrucciones de transferencia dentro de Telegram."""
     await seed_catalog(env)
-    async with env.sm() as session:
-        await SettingsService(session, env.settings).set(
-            "nowpayments_enabled_currencies", ["btc"]
-        )
-        await session.commit()
     env.settings.public_base_url = ""
 
     client = await make_client(env, monkeypatch, 312)
     await client.start()
     await _walk_to_quote(client)
     await client.press("Acepto")
-    await client.press("BTC")
 
     text = client.text()
     assert text.startswith("💳 Factura de pago")
     assert "📦 Producto: Residencial Lite (demo)" in text
     assert "📊 Cantidad: 5 GB" in text
     assert "💰 Importe: $4.00 USD" in text
-    assert "💱 Moneda: BTC" in text
-    assert "📍 Dirección de pago:" in text
-    assert "📌 Envía exactamente" in text
     assert "El pago será verificado antes de procesar tu pedido." in text
-    # Sin página alojada no hay botón URL: la distribución conserva el resto.
-    assert _button_rows(client) == FACTURA_BUTTONS_DIRECT
-    assert not [b for b in client.buttons() if b.get("url")]
+    # Ni direcciones de wallet ni instrucciones de transferencia.
+    assert "Dirección de pago" not in text
+    assert "Envía exactamente" not in text
+    # Misma distribución de botones que la factura con dominio público.
+    rows = _button_rows(client)
+    assert rows == FACTURA_BUTTONS_HOSTED, rows
+    pay_now = [b for b in client.buttons() if b.get("url")]
+    assert len(pay_now) == 1 and "Pagar ahora" in pay_now[0]["text"]
 
 
 async def test_cambiar_plan_cancela_el_pendiente_y_vuelve(env, monkeypatch):

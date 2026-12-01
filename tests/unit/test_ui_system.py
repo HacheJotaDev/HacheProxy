@@ -48,7 +48,6 @@ def _all_buttons():
         "product_card_keyboard(per_ip)": keyboards.product_card_keyboard(product, True),
         "country_keyboard": keyboards.country_keyboard(3, ["USA", "DEU", "GBR"]),
         "period_keyboard": keyboards.period_keyboard(3, "DEU", [30, 60, 90]),
-        "currency_keyboard": keyboards.currency_keyboard(3, ["btc", "eth", "ltc"]),
         "quantity_keyboard": keyboards.quantity_keyboard(3, 5, 1, 500, "GB"),
         "quantity_keyboard(sin máximo)": keyboards.quantity_keyboard(3, 5, 1, None, "GB"),
         "confirm_keyboard": keyboards.confirm_keyboard(3),

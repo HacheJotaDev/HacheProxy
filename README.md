@@ -1,4 +1,4 @@
-# HacheProxy — v1.5.0
+# HacheProxy — v1.6.0
 
 Bot profesional de **Telegram** para la comercialización legítima de proxies mediante un
 modelo de **reventa bajo demanda** (estilo dropshipping), con proveedor **HProxy** y
@@ -58,7 +58,7 @@ Modelo de dinero (verificado en la documentación de HProxy):
 
 **Cliente (v1.5.0 — menú minimal, estilo BotUlp)**: 🛒 Comprar proxies · 📦 Mis proxies · 📋 Mis pedidos · 📞 Soporte
 
-Nada más: sin manual, sin botones duplicados, sin pantallas intermedias innecesarias y sin información técnica. La factura de pago reproduce la interfaz de facturas alojadas de NOWPayments (Producto · Cantidad · Importe + «El pago será verificado antes de procesar tu pedido.») con la distribución de botones: 💳 Pagar ahora / 🔄 Ya pagué | 🔁 Cambiar plan / ❌ Cancelar pago / 📞 Soporte / « Volver al menú. Las condiciones de uso se consultan al aceptar la cotización (y desde Soporte, junto al canal de abuso y reclamaciones); el soporte es contacto directo por Telegram (`SUPPORT_USERNAME`) sin flujo interno de tickets (los tickets históricos se conservan en la base de datos y siguen visibles en el panel).
+Nada más: sin manual, sin botones duplicados, sin pantallas intermedias innecesarias y sin información técnica. La factura de pago reproduce la interfaz de facturas alojadas de NOWPayments (Producto · Cantidad · Importe + «El pago será verificado antes de procesar tu pedido.») con la distribución de botones: 💳 Pagar ahora / 🔄 Ya pagué | 🔁 Cambiar plan / ❌ Cancelar pago / 📞 Soporte / « Volver al menú. **v1.6.0**: la factura alojada con enlace individual (POST /v1/invoice, `pay_currency` e `ipn_callback_url` opcionales según la API oficial) es el ÚNICO formato de pago: sin selector de criptomonedas dentro de Telegram (la moneda se elige en la página de NOWPayments), sin direcciones de wallet ni instrucciones de transferencia, con o sin `PUBLIC_BASE_URL`. Sin dominio público no hay IPN: el pago se descubre por consulta (`GET /v1/payment/?invoiceId=…`, parámetro oficial) al pulsar «Ya pagué» y en la conciliación periódica; con dominio público el IPN firmado sigue completando pedidos al instante. Las condiciones de uso se consultan al aceptar la cotización (y desde Soporte, junto al canal de abuso y reclamaciones); el soporte es contacto directo por Telegram (`SUPPORT_USERNAME`) sin flujo interno de tickets (los tickets históricos se conservan en la base de datos y siguen visibles en el panel).
 
 **Administración**: exclusiva de administradores (`ADMIN_IDS`): Dashboard · Incidencias (tickets históricos y reportes de abuso) · Precios · Catálogo · Clientes · Mantenimiento · Exportar · Auditoría.
 

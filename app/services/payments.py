@@ -28,7 +28,7 @@ from app.config import Settings
 from app.db.models import Order, Payment, WebhookEvent
 from app.integrations.nowpayments import NpError, NpParseError, NpPayment, verify_ipn_signature
 from app.logging_setup import get_logger
-from app.money import currency_label, decimal_to_cents, fmt_usd, is_partial
+from app.money import decimal_to_cents, fmt_usd, is_partial
 from app.services import audit, ledger
 from app.services.notifier import Notifier
 from app.services.orders import OrderService
@@ -409,18 +409,21 @@ class PaymentService:
                 f"Saldo del proveedor insuficiente para respaldar el pedido {order.number}."
             )
 
-    async def create_invoice_for_order(self, order: Order, pay_currency: str | None = None) -> Payment:
-        """Genera el pago NOWPayments para un pedido awaiting_payment.
+    async def create_invoice_for_order(self, order: Order) -> Payment:
+        """Genera la FACTURA ALOJADA de NOWPayments para un pedido awaiting_payment.
 
-        Dos flujos oficiales (v1.2.0):
-        - Con PUBLIC_BASE_URL configurado: factura alojada (POST /invoice) con
-          página de pago. El payment_id llega después por IPN, cuando el
-          cliente elige moneda, y la verificación es GET /payment/{payment_id}.
-        - Sin PUBLIC_BASE_URL (sin dominio público no hay IPN): pago directo
-          (POST /payment) con moneda explícita. La respuesta incluye
-          payment_id + pay_address y el pago se concilia POR CONSULTA, sin
-          webhooks. Sin dominio, una factura alojada jamás revelaría su
-          payment_id: GET /invoice/{id} no existe en la API real.
+        v1.6.0 — un solo formato de pago (requisito comercial, compatible con
+        la documentación oficial de la API):
+        - Factura alojada SIEMPRE (POST /v1/invoice): `pay_currency` e
+          `ipn_callback_url` son OPCIONALES y la respuesta trae
+          `invoice_url`, el enlace individual de pago («💳 Pagar ahora»).
+        - SIN selector interno de criptomonedas: se omite `pay_currency` y
+          la moneda se elige en la página de NOWPayments.
+        - Sin PUBLIC_BASE_URL no hay IPN: el pago se DESCUBRE por consulta
+          (GET /payment/?invoiceId=…) al pulsar «Ya pagué» y en la
+          conciliación periódica; con dominio público, IPN instantáneo.
+        - ELIMINADO el pago directo (POST /payment con dirección de wallet
+          e instrucciones de transferencia dentro de Telegram).
         """
         # v1.3.1: pre-activación → sin pagos reales. Un pago aceptado sin
         # aprovisionamiento posible obligaría a reembolsar a mano.
@@ -437,79 +440,6 @@ class PaymentService:
         # céntimos: USD → float de 2 decimales exactos vía Decimal.quantize
         # (nunca binarios intermedios del estilo 12.340000000000001).
         price_amount = float((Decimal(total_cents) / Decimal(100)).quantize(Decimal("0.01")))
-        if pay_currency:
-            pay_currency = pay_currency.lower()
-            enabled = await self.svc.get_enabled_currencies()
-            if enabled and pay_currency not in enabled:
-                raise PaymentError("Esa criptomoneda no está habilitada en esta tienda.")
-            try:
-                min_amount = await self.np.get_min_amount("usd", pay_currency)
-            except NpError as exc:
-                raise PaymentError(f"No se pudo consultar el importe mínimo: {exc}") from exc
-            # El mínimo de la pasarela se expresa en la moneda de origen del
-            # par cotizado (usd): se compara con el importe del pedido en USD.
-            # Nunca se mezcla con la CANTIDAD en criptomoneda del pago.
-            min_cents = decimal_to_cents(Decimal(str(min_amount.min_amount)))
-            if total_cents < min_cents:
-                raise MinAmountError(
-                    f"El importe mínimo para pagar en {currency_label(pay_currency)} es "
-                    f"{fmt_usd(min_cents)} (mínimo de la pasarela) y tu pedido es "
-                    f"{fmt_usd(total_cents)}. Elige otra cripto o aumenta la cantidad."
-                )
-
-        if not self.settings.public_base_url:
-            # ---- pago directo: verificable por consulta, sin webhooks ----
-            if not pay_currency:
-                raise CurrencyRequiredError(
-                    "Sin dominio público configurado, el pago se hace a una dirección "
-                    "fija: elige una criptomoneda para continuar."
-                )
-            try:
-                direct = await self.np.create_payment(
-                    price_amount=price_amount,
-                    price_currency="usd",
-                    pay_currency=pay_currency,
-                    order_id=order.number,
-                    order_description=f"HacheProxy — pedido {order.number}",
-                    ipn_callback_url=self.settings.ipn_callback_url,
-                    fixed_rate=True,
-                )
-            except NpError as exc:
-                if exc.status_code in (401, 403):
-                    raise PaymentAuthError(
-                        f"NOWPayments rechazó la autenticación (HTTP {exc.status_code}) "
-                        f"al crear el pago directo. Entorno configurado: {self._environment_label()}. "
-                        "Comprueba que la clave API pertenezca a este entorno.",
-                        status_code=exc.status_code,
-                        environment=self._environment_label(),
-                    ) from exc
-                raise PaymentError(f"NOWPayments rechazó el pago directo: {exc}") from exc
-            raw = direct.raw or {}
-            payment = Payment(
-                order_id=order.id,
-                user_id=order.user_id,
-                provider="nowpayments",
-                payment_id=direct.payment_id,
-                pay_currency=pay_currency,
-                invoice_url=None,
-                price_amount_usd_cents=total_cents,
-                invoice_status=direct.payment_status or "waiting",
-                expires_at=datetime.now(timezone.utc) + timedelta(hours=self.settings.payment_expiry_hours),
-                raw_payload={
-                    "mode": "direct",
-                    "pay_address": raw.get("pay_address"),
-                    "pay_amount": direct.pay_amount,
-                    "create_response": raw,
-                },
-            )
-            self.session.add(payment)
-            await self.session.flush()
-            await audit.log(
-                self.session, "payment.direct_created",
-                actor_type="system", entity_type="order", entity_id=order.id,
-                data={"payment_id": direct.payment_id, "amount_cents": total_cents, "pay_currency": pay_currency},
-            )
-            return payment
 
         try:
             invoice = await self.np.create_invoice(
@@ -517,10 +447,10 @@ class PaymentService:
                 price_currency="usd",
                 order_id=order.number,
                 order_description=f"HacheProxy — pedido {order.number}",
-                ipn_callback_url=self.settings.ipn_callback_url,
+                # Opcional según la API: sin dominio público no se envía.
+                ipn_callback_url=self.settings.ipn_callback_url or None,
                 success_url=self.settings.public_base_url or None,
                 cancel_url=self.settings.public_base_url or None,
-                pay_currency=pay_currency,
                 fixed_rate=True,
             )
         except NpError as exc:
@@ -543,7 +473,7 @@ class PaymentService:
             user_id=order.user_id,
             provider="nowpayments",
             invoice_id=invoice.invoice_id,
-            pay_currency=pay_currency or invoice.pay_currency,
+            pay_currency=invoice.pay_currency,
             invoice_url=invoice.invoice_url or f"https://nowpayments.io/payment/?iid={invoice.invoice_id}",
             price_amount_usd_cents=total_cents,
             invoice_status=invoice.status,
@@ -643,14 +573,36 @@ class PaymentService:
             return res.scalar_one_or_none()
         return None
 
+    async def _discover_invoice_payment(self, payment: Payment) -> NpPayment | None:
+        """v1.6.0: localiza el pago de una factura alojada SIN IPN.
+
+        GET /payment/?invoiceId={id} (parámetro oficial «filtering payments
+        by certain invoice ID»): cuando el cliente elige la criptomoneda en
+        la página de NOWPayments, la pasarela crea el pago y esta consulta lo
+        descubre sin esperar el webhook. Errores de red/API → None (el
+        cliente ve la nota «aún sin actividad de pago» y puede reintentar).
+        """
+        if not payment.invoice_id:
+            return None
+        try:
+            found = await self.np.list_payments_by_invoice(payment.invoice_id, limit=5)
+        except NpError as exc:
+            logger.warning(
+                "Descubrimiento de pago por invoiceId=%s falló: %s", payment.invoice_id, exc
+            )
+            return None
+        for candidate in found:
+            if candidate.payment_id:
+                return candidate
+        return None
+
     async def _verify_with_api(self, payment: Payment) -> NpPayment | None:
         """Verificación por consulta: GET /payment/{payment_id} (endpoint real).
 
-        v1.2.0: GET /invoice/{id} NO existe en la API real (404 verificado en
-        ambos entornos), así que una factura alojada sin payment_id aún no se
-        puede consultar: el payment_id llega por IPN cuando el cliente elige
-        moneda. Los pagos directos (sin dominio) traen payment_id desde su
-        creación y se concilian por consulta sin webhooks.
+        v1.6.0: el payment_id llega por IPN (con dominio público) o por
+        descubrimiento con GET /payment/?invoiceId=… (sin dominio); GET
+        /invoice/{id} sigue sin existir en la API real (v1.2.0, 404
+        verificado en ambos entornos).
         """
         try:
             if payment.payment_id:
@@ -805,10 +757,17 @@ class PaymentService:
         if payment is None:
             return "sin_factura"
         if not payment.payment_id:
-            # Factura alojada sin IPN todavía (el cliente aún no eligió moneda)
-            # o pago aún sin actividad: nada consultable (GET /invoice/{id} no
-            # existe en la API real; el payment_id llega por IPN).
-            return "sin_payment_id"
+            # v1.6.0: factura alojada sin payment_id conocido (sin IPN por
+            # falta de dominio público, o moneda aún sin elegir en la página
+            # de NOWPayments): se descubre por consulta oficial
+            # (GET /payment/?invoiceId=…) antes de rendirse.
+            discovered = await self._discover_invoice_payment(payment)
+            if discovered is None or not discovered.payment_id:
+                return "sin_payment_id"
+            payment.payment_id = discovered.payment_id
+            if discovered.pay_currency:
+                payment.pay_currency = discovered.pay_currency
+            await self.session.flush()
         verified = await self._verify_with_api(payment)
         if verified is None:
             return "error_verificacion"
@@ -831,8 +790,20 @@ class PaymentService:
             .limit(limit)
         )
         payments = list(res.scalars())
-        stats = {"checked": 0, "paid": 0, "failed": 0, "errors": 0}
+        stats = {"checked": 0, "paid": 0, "failed": 0, "errors": 0, "discovered": 0}
         for payment in payments:
+            # v1.6.0: facturas alojadas sin payment_id (sin IPN o moneda aún
+            # sin elegir en la página): se descubre por consulta antes de
+            # verificar. Si todavía no hay pago, no hay nada que hacer.
+            if not payment.payment_id and payment.invoice_id:
+                discovered = await self._discover_invoice_payment(payment)
+                if discovered is None or not discovered.payment_id:
+                    continue
+                payment.payment_id = discovered.payment_id
+                if discovered.pay_currency:
+                    payment.pay_currency = discovered.pay_currency
+                await self.session.flush()
+                stats["discovered"] += 1
             stats["checked"] += 1
             verified = await self._verify_with_api(payment)
             if verified is None:

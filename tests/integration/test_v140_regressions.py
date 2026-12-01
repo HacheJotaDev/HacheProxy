@@ -31,7 +31,7 @@ from app.integrations.nowpayments.client import NowPaymentsClient
 from app.integrations.nowpayments.schemas import NpError
 from app.money import currency_label, decimal_to_cents
 from app.services.orders import QuantityError
-from app.services.payments import MinAmountError, ProviderBalanceError
+from app.services.payments import ProviderBalanceError
 from app.services.pricing import PricingError
 from tests.conftest import make_user, seed_catalog
 from tests.integration.tg_client import make_client
@@ -401,10 +401,13 @@ async def test_diagnostico_de_monedas_distingue_causas(env):
     env.np.fail_currencies = False
 
 
-async def test_sin_monedas_el_cliente_no_queda_atascado(env, monkeypatch):
-    """El callejón sin monedas avisa al admin con la causa exacta (BUG-04)."""
+async def test_sin_monedas_la_compra_llega_a_la_factura(env, monkeypatch):
+    """v1.6.0: sin monedas configuradas (ni propias ni del comercio) y sin
+    dominio, la compra NO se atasca: la factura alojada se genera igualmente
+    y la criptomoneda se elige en la página de NOWPayments (el callejón de
+    BUG-04 es estructuralmente imposible: ya no hay selector interno)."""
     await seed_catalog(env)
-    env.settings.public_base_url = ""      # sin dominio: pago directo
+    env.settings.public_base_url = ""
     env.np.merchant_coins_mode = "empty"   # comercio sin monedas habilitadas
 
     client = await make_client(env, monkeypatch, 777)
@@ -416,16 +419,17 @@ async def test_sin_monedas_el_cliente_no_queda_atascado(env, monkeypatch):
     await client.press("Cotizar")
     await client.press("Acepto")
     text = client.text()
-    # El cliente recibe mensaje claro y NADA queda creado a medias.
-    assert "no hay criptomonedas de pago disponibles" in text
-    assert "No se ha creado ningún pedido" in text
+    # Factura alojada directa: enlace individual y sin direcciones internas.
+    assert "Factura de pago" in text
+    pay_now = [b for b in client.buttons() if b.get("url")]
+    assert len(pay_now) == 1 and "Pagar ahora" in pay_now[0]["text"]
+    assert "Dirección de pago" not in text
     async with env.sm() as session:
-        from app.db.models import Order as OrderRow
+        from app.db.models import Order as OrderRow, Payment
 
-        assert (await session.execute(select(OrderRow))).scalars().first() is None
-    # El admin recibe el diagnóstico exacto (vacío real, con instrucción).
-    alerts = [m for m in env.notifier.admin_messages if "Selector de moneda sin salida" in m]
-    assert alerts and "Coin settings" in alerts[0]
+        assert (await session.execute(select(OrderRow))).scalars().first() is not None
+        payment = (await session.execute(select(Payment))).scalar_one()
+        assert payment.invoice_id and payment.invoice_url
     env.np.merchant_coins_mode = "dict"
 
 
@@ -451,8 +455,10 @@ async def test_vista_de_monedas_en_mantenimiento(env, monkeypatch):
 # ============================================================ BUG-05: mínimos/precisión
 
 
-async def test_minimo_de_pasarela_en_usd_y_mensaje_claro(env):
-    """El mínimo se compara en USD; el mensaje muestra pedido y mínimo."""
+async def test_importe_pequeno_sigue_recibiendo_factura(env):
+    """v1.6.0: el mínimo por criptomoneda lo aplica la PÁGINA de NOWPayments,
+    no el bot: un pedido de $0.80 obtiene su factura alojada igualmente
+    (antes se rechazaba por el mínimo consultado en Telegram)."""
     await seed_catalog(env)
     user = await make_user(env, 552)
     async with env.sm() as session:
@@ -462,18 +468,19 @@ async def test_minimo_de_pasarela_en_usd_y_mensaje_claro(env):
         await session.commit()
         order_id = order.id
 
-    # Pedido de $0.80 < mínimo $2.00 (mock): rechazo explicado.
     async with env.sm() as session:
         bundle = env.container.bundle(session)
         order = await bundle.orders.get_for_user(user.id, order_id)
-        with pytest.raises(MinAmountError) as exc:
-            await bundle.payments.create_invoice_for_order(order, "btc")
-        assert "$0.80" in str(exc.value) and "$2.00" in str(exc.value)
-        assert "mínimo de la pasarela" in str(exc.value)
+        payment = await bundle.payments.create_invoice_for_order(order)
+        assert payment.invoice_id
+        assert payment.invoice_url
+        assert payment.pay_currency is None  # moneda: en la página
 
 
-async def test_limite_exacto_del_minimo_pasa(env):
-    """En el límite exacto (pedido == mínimo) la factura se emite."""
+async def test_factura_en_importe_exacto(env):
+    """v1.6.0: cualquier importe ($5.00 con el mock en min_amount=5.0) obtiene
+    factura alojada: sin mínimo interno, la página de NOWPayments gestiona el
+    mínimo de cada criptomoneda elegida."""
     await seed_catalog(env)
     env.np.min_amount = 5.0
     user = await make_user(env, 553)
@@ -486,9 +493,9 @@ async def test_limite_exacto_del_minimo_pasa(env):
             user, product, 1, country="USA", period_days=30, terms_version="t"
         )
         await session.commit()
-        assert order.total_cents == 500       # $5.00 == mínimo
-        payment = await bundle.payments.create_invoice_for_order(order, "btc")
-        assert payment.invoice_id
+        assert order.total_cents == 500
+        payment = await bundle.payments.create_invoice_for_order(order)
+        assert payment.invoice_id and payment.invoice_url
 
 
 async def test_importe_de_factura_con_precision_exacta(env):
@@ -517,9 +524,11 @@ async def test_importe_de_factura_con_precision_exacta(env):
     async with env.sm() as session:
         bundle = env.container.bundle(session)
         order = await bundle.orders.get_for_user(user.id, order_id)
-        await bundle.payments.create_invoice_for_order(order, None)
+        await bundle.payments.create_invoice_for_order(order)
     assert seen["price_amount"] == 123.45
     assert seen["price_currency"] == "usd"
+    # v1.6.0: sin pay_currency — la moneda se elige en la página.
+    assert "pay_currency" not in seen or seen.get("pay_currency") is None
 
 
 def test_etiqueta_de_moneda_y_red_sin_ambiguedad():
@@ -531,8 +540,10 @@ def test_etiqueta_de_moneda_y_red_sin_ambiguedad():
     assert currency_label("usdtbsc") != currency_label("usdterc20")
 
 
-async def test_teclado_de_moneda_muestra_la_red(env, monkeypatch):
-    """El botón de moneda identifica moneda y red; el identificador intacto."""
+async def test_sin_teclado_de_moneda_en_telegram(env, monkeypatch):
+    """v1.6.0: SIN selector de criptomonedas dentro de Telegram: tras aceptar
+    la cotización aparece directamente la factura alojada y ningún botón de
+    moneda o red (las etiquetas moneda+red de BUG-05 ya no existen aquí)."""
     await seed_catalog(env)
     env.settings.public_base_url = ""
     client = await make_client(env, monkeypatch, 778)
@@ -544,11 +555,10 @@ async def test_teclado_de_moneda_muestra_la_red(env, monkeypatch):
     await client.press("Cotizar")
     await client.press("Acepto")
     labels = [b.get("text") or "" for b in client.buttons()]
-    assert any("USDT (BSC (BEP20))" in t for t in labels), labels
-    assert any("ETH" == t or t.startswith("ETH (") for t in labels)
-
-
-# ============================================================ BUG-06: pedidos antiguos
+    assert "Factura de pago" in client.text()
+    assert not any("USDT" in t or "BEP20" in t or t == "ETH" for t in labels), labels
+    pay_now = [b for b in client.buttons() if b.get("url")]
+    assert len(pay_now) == 1 and "Pagar ahora" in pay_now[0]["text"]
 
 
 async def test_cancelar_obsoletos_solo_toca_awaiting_payment(env):
@@ -662,6 +672,7 @@ async def test_cliente_np_solo_usa_endpoints_de_lectura_y_factura():
         ("GET", "/currencies"),
         ("GET", "/merchant/coins"),
         ("GET", "/min-amount"),
+        ("GET", "/payment/"),   # v1.6.0: listado por invoiceId (descubrir sin IPN)
         ("POST", "/invoice"),
         ("POST", "/payment"),
     }

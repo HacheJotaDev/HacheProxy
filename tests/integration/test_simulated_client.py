@@ -381,15 +381,12 @@ async def test_seleccion_caducada_y_callbacks_invalidos(env, monkeypatch):
     assert client.has_button("Comprar proxies")
 
 
-async def test_moneda_de_pago_explicita_y_automatica(env, monkeypatch):
-    """Selección de criptomoneda: explícita, automática y control de mínimo."""
+async def test_factura_alojada_sin_selector_de_moneda(env, monkeypatch):
+    """v1.6.0: SIN selector interno de criptomonedas — al aceptar la
+    cotización se genera directamente la FACTURA ALOJADA con su enlace
+    individual («💳 Pagar ahora»); la moneda se elige en la página de
+    NOWPayments, sin importes mínimos gestionados dentro de Telegram."""
     await seed_catalog(env)
-    async with env.sm() as session:
-        await SettingsService(session, env.settings).set(
-            "nowpayments_enabled_currencies", ["btc", "eth"]
-        )
-        await session.commit()
-
     client = await make_client(env, monkeypatch, 1111)
     await client.start()
     await client.press("Comprar proxies")
@@ -399,26 +396,25 @@ async def test_moneda_de_pago_explicita_y_automatica(env, monkeypatch):
     await client.press("Cotizar")
     await client.press("Acepto")
 
-    # Pantalla de moneda con cancelación (antes sin salida posible)
-    assert "Elige la criptomoneda de pago" in client.text()
-    assert client.has_button("BTC") and client.has_button("ETH")
-    await client.press("Cancelar compra")
-    assert "cancelada" in client.text().lower()
-
-    # Moneda explícita con importe por debajo del mínimo: vuelve a la selección
-    await client.press("Comprar proxies")
-    await client.press("Residencial")
-    await client.press("Residencial Lite")
-    await client.press("Elegir cantidad")
-    await client.press("Cotizar")
-    await client.press("Acepto")
-    await client.press("BTC")
-    assert "importe mínimo" in client.text()
-    assert client.has_button("ETH")  # sin callejón sin salida: puede elegir otra
-
-    # Con la moneda automática (sin mínimo aplicable): factura correcta
-    await client.press("Elegir moneda al pagar")
+    # Factura inmediata: sin pantalla de moneda, sin importes mínimos internos
     assert "Factura de pago" in client.text()
+    assert "Elige la criptomoneda" not in client.text()
+    assert "importe mínimo" not in client.text()
+    assert "Dirección de pago" not in client.text()
+    # El enlace individual de pago vive en «💳 Pagar ahora»
+    pay_now = [b for b in client.buttons() if b.get("url")]
+    assert len(pay_now) == 1 and "Pagar ahora" in pay_now[0]["text"]
+
+    # Un pedido por GB pequeño sigue adelante: el mínimo por moneda lo pone
+    # la página de NOWPayments, no el bot.
+    from sqlalchemy import select as _select
+
+    from app.db.models import Payment
+
+    async with env.sm() as session:
+        payment = (await session.execute(_select(Payment))).scalar_one()
+        assert payment.invoice_id and payment.invoice_url
+        assert payment.pay_currency is None  # se elige en la página
 
 
 async def test_preActivacion_sin_pagos_con_live_desactivado(env, monkeypatch):
