@@ -6,11 +6,14 @@ NOWPayments (colección API oficial) confirma la compatibilidad:
 - POST /v1/invoice: `pay_currency` e `ipn_callback_url` son OPCIONALES; si
   `pay_currency` no se indica, «can be chosen on the invoice_url»; la
   respuesta trae `invoice_url` (enlace individual de pago).
-- GET /v1/payment/?invoiceId={id}: «filtering payments by certain invoice
-  ID» → el pago de una factura se descubre por consulta SIN IPN.
 
-Limitación real gestionada: sin PUBLIC_BASE_URL no hay IPN, así que la
-confirmación llega al pulsar «Ya pagué» o por el conciliador periódico.
+v1.6.8: el listado GET /v1/payment/?invoiceId= (exige JWT del panel) dejó de
+usarse; el pago se descubre por el IPN firmado (callback por factura o
+configurado a nivel de panel) y la minería de webhook_events.
+
+Limitación real gestionada: sin PUBLIC_BASE_URL la factura nace SIN callback,
+así que la confirmación llega al pulsar «Ya pagué» (tras un evento IPN ya
+recibido), por el conciliador periódico o por la recuperación manual.
 
 Sin cobros reales: todo contra los simuladores; el gate de aprovisionamiento
 y los controles comerciales quedan intactos.
@@ -18,9 +21,11 @@ y los controles comerciales quedan intactos.
 
 from __future__ import annotations
 
+import json
+
 from sqlalchemy import select
 
-from app.db.models import Order, Payment
+from app.db.models import Order, Payment, WebhookEvent
 from app.integrations.nowpayments import NpError
 from tests.conftest import seed_catalog
 from tests.integration.tg_client import make_client
@@ -122,13 +127,14 @@ async def test_callback_de_moneda_de_versiones_anteriores_no_rompe(env, monkeypa
     assert "Cantidad" in client.text()
 
 
-# ------------------------------------------------ verificación sin IPN (por consulta)
+# ---------------------------------------- verificación tras el callback IPN
 
 
-async def test_ya_pague_descubre_el_pago_por_invoice_id(env, monkeypatch):
-    """Sin dominio ni IPN: «Ya pagué» descubre el pago por GET /payment/
-    ?invoiceId=… cuando el cliente ya eligió la criptomoneda en la página
-    y completa el pedido con la verificación oficial (GET /payment/{id})."""
+async def test_ya_pague_y_verificacion_por_ipn_recibido(env, monkeypatch):
+    """Sin dominio propio (factura sin callback): «Ya pagué» responde con el
+    mensaje honesto «sin actividad» mientras no haya eventos IPN. Cuando el
+    callback llega (p. ej. configurado a nivel de panel), el payment_id queda
+    en webhook_events y la verificación por GET /payment/{id} completa."""
     await seed_catalog(env)
     env.settings.public_base_url = ""
     env.np.defer_invoice_payment = True
@@ -146,9 +152,16 @@ async def test_ya_pague_descubre_el_pago_por_invoice_id(env, monkeypatch):
         invoice_id = payment.invoice_id
         order_id = payment.order_id
 
-    # El cliente eligió BTC en la página de NOWPayments y pagó (sin IPN).
+    # El cliente eligió BTC en la página de NOWPayments y pagó. El callback
+    # IPN (firma válida) se entrega y adjunta el payment_id al registro local.
     pid = env.np.choose_currency_on_page(invoice_id, "btc")
     env.np.settle_payment(pid, "finished")
+    payload, sig = env.np.ipn_payload_for_payment(pid, "finished")
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        result = await bundle.payments.handle_ipn(json.dumps(payload).encode(), sig)
+        await session.commit()
+    assert result["status"] == "processed"
 
     # La pantalla ya es de estado: se actualiza desde «Actualizar estado».
     await client.press("Actualizar estado")
@@ -161,9 +174,9 @@ async def test_ya_pague_descubre_el_pago_por_invoice_id(env, monkeypatch):
         assert payment.pay_currency == "btc"
 
 
-async def test_descubrimiento_con_api_caida_no_rompe_el_bot(env, monkeypatch):
-    """Si GET /payment/?invoiceId falla (API caída): nota honesta al cliente
-    y pedido intacto — sin excepciones sin gestionar."""
+async def test_verificacion_con_api_caida_no_rompe_el_bot(env, monkeypatch):
+    """Si GET /payment/{id} falla (API caída) tras un evento IPN recibido:
+    nota honesta al cliente y pedido intacto — sin excepciones sin gestionar."""
     await seed_catalog(env)
     env.settings.public_base_url = ""
     env.np.defer_invoice_payment = True
@@ -172,11 +185,27 @@ async def test_descubrimiento_con_api_caida_no_rompe_el_bot(env, monkeypatch):
     await client.start()
     await _walk_to_factura(client)
 
-    async def boom(invoice_id, *, limit=10):
+    async with env.sm() as session:
+        payment = (await session.execute(select(Payment))).scalar_one()
+        invoice_id = payment.invoice_id
+
+    # El pago existe (moneda elegida en la página) y su IPN ya se recibió:
+    # el payment_id quedó adjuntado al registro local.
+    pid = env.np.choose_currency_on_page(invoice_id, "btc")
+    payload, sig = env.np.ipn_payload_for_payment(pid, "waiting")
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        await bundle.payments.handle_ipn(json.dumps(payload).encode(), sig)
+        await session.commit()
+
+    async def boom(payment_id: str):
         raise NpError("API caída (simulada)", status_code=503)
 
-    env.np.list_payments_by_invoice = boom
-    await client.press("Ya pagué")
+    env.np.get_payment = boom
+    await client.press("Volver al menú")
+    await client.press("Mis pedidos")
+    objetivo = next(b for b in client.buttons() if "Ver estado" in b.get("text", ""))
+    await client.press(objetivo["text"])
     # v1.6.6 (BUG-03): un fallo de la pasarela YA NO se presenta como
     # «todavía no consta actividad de pago» (eso solo es cierto para una
     # consulta EXITOSA sin pagos): el cliente ve la advertencia honesta y
@@ -189,9 +218,11 @@ async def test_descubrimiento_con_api_caida_no_rompe_el_bot(env, monkeypatch):
         assert orders and orders[0].status == "awaiting_payment"
 
 
-async def test_conciliador_periodico_descubre_pagos_alojados(env):
-    """Sin dominio: el conciliador periódico descubre pagos por invoiceId y
-    completa entregas aunque el cliente nunca pulse «Ya pagué»."""
+async def test_conciliador_periodico_minia_el_pago_recibido(env):
+    """Sin dominio: un evento IPN ya recibido (firma válida, registrado sin
+    poder adjuntarse — carrera de llegada) es descubierto por la minería del
+    conciliador periódico, que verifica por GET /payment/{id} y completa la
+    entrega aunque el cliente nunca pulse «Ya pagué»."""
     from app.services.scheduler import Reconciler
 
     await seed_catalog(env)
@@ -213,6 +244,18 @@ async def test_conciliador_periodico_descubre_pagos_alojados(env):
 
     pid = env.np.choose_currency_on_page(payment.invoice_id, "eth")
     env.np.settle_payment(pid, "finished")
+    # Evento IPN ya entregado y registrado con firma válida, SIN adjuntar.
+    async with env.sm() as session:
+        order = await session.get(Order, order_id)
+        session.add(WebhookEvent(
+            source="nowpayments", event_type="waiting",
+            external_id=payment.invoice_id, dedup_key=f"race-v160-{payment.invoice_id}",
+            signature_valid=True, status="ignored", error="unknown_payment",
+            payload={"invoice_id": payment.invoice_id, "payment_id": pid,
+                     "payment_status": "waiting", "pay_currency": "eth",
+                     "order_id": order.number},
+        ))
+        await session.commit()
 
     report = await Reconciler(env.container).tick()
     assert report["payments"]["discovered"] >= 1

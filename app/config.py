@@ -53,21 +53,11 @@ class Settings(BaseSettings):
     nowpayments_sandbox: bool = True
     nowpayments_ipn_path: str = "/webhook/nowpayments"
     nowpayments_ipn_path_token: str = ""
-    # v1.6.7: moneda de pago FIJA (p. ej. «ltc»). Configurada, cada factura se
-    # completa con POST /v1/invoice-payment (endpoint oficial, solo x-api-key)
-    # y el payment_id queda guardado DESDE LA CREACIÓN: la verificación
-    # (GET /v1/payment/{id}) y la conciliación funcionan ÚNICAMENTE con la
-    # API key — el email y la contraseña del panel NO son necesarios.
-    # Vacío = modo compatible v1.6.0: la moneda se elige en la página alojada
-    # de NOWPayments y el pago se descubre por IPN (o por el JWT opcional).
-    nowpayments_pay_currency: str = ""
-    # OPCIONAL (v1.6.7, antes obligatorio de facto en v1.6.6): credenciales del
-    # PANEL para el JWT que exige GET /v1/payment/ (listado de pagos). SOLO se
-    # usan como vía de RESPALDO para descubrir pagos de facturas sin
-    # payment_id conocido. El bot funciona sin ellas si NOWPAYMENTS_PAY_CURRENCY
-    # está configurado o si el IPN entrega el payment_id.
-    nowpayments_auth_email: str = ""
-    nowpayments_auth_password: str = ""
+    # v1.6.8 (modelo BotUlp): las ÚNICAS credenciales de la pasarela son la API
+    # key (x-api-key) y el IPN Secret (firma HMAC-SHA512 del webhook). NO existe
+    # ninguna variable para el email/contraseña del panel ni para fijar moneda:
+    # el cliente elige LIBREMENTE la criptomoneda en la página alojada y el
+    # payment_id llega por el IPN firmado.
 
     # --- Comercio ---
     markup_percent: Decimal = Decimal("100")
@@ -155,29 +145,28 @@ class Settings(BaseSettings):
                 f"NOWPayments apunta al entorno «{self.nowpayments_environment}» "
                 f"({self.nowpayments_base_url}): la clave API debe haberse generado en ese "
                 "mismo entorno, o la pasarela responderá 403 «Invalid api key».")
-            # v1.6.7: el email y la contraseña del panel son OPCIONALES. La
-            # arquitectura recomendada crea el pago desde la factura
-            # (POST /v1/invoice-payment, solo x-api-key) y el payment_id queda
-            # conocido desde la creación. El aviso solo procede cuando NO hay
-            # moneda fija (facturas sin pago pre-creado) Y tampoco credenciales
-            # JWT: entonces el descubrimiento depende del IPN.
-            if not self.nowpayments_pay_currency and not (
-                self.nowpayments_auth_email and self.nowpayments_auth_password
-            ):
+            # v1.6.8: la ÚNICA vía de descubrimiento automático del payment_id
+            # es el IPN firmado (el listado oficial por factura exige JWT del
+            # panel y esta tienda no almacena esas credenciales). Sin
+            # PUBLIC_BASE_URL no hay callback: se avisa con diagnóstico claro.
+            if not self.public_base_url:
                 problems.append(
-                    "Modo factura simple: sin NOWPAYMENTS_PAY_CURRENCY el pago solo se crea "
-                    "cuando el cliente elige la moneda en la página de NOWPayments y el "
-                    "payment_id llega por IPN (o por el JWT opcional de "
-                    "NOWPAYMENTS_AUTH_EMAIL/NOWPAYMENTS_AUTH_PASSWORD). Se recomienda "
-                    "configurar NOWPAYMENTS_PAY_CURRENCY: el pago se crea desde la factura "
-                    "(POST /v1/invoice-payment) con payment_id conocido y se verifica con "
-                    "solo la API key (GET /v1/payment/{id}) — sin email ni contraseña."
+                    "PUBLIC_BASE_URL vacío: las facturas se registran SIN callback IPN y el "
+                    "payment_id NO podrá llegar automáticamente (el listado oficial por "
+                    "factura exige credenciales del panel que esta tienda no almacena). "
+                    "Configura PUBLIC_BASE_URL (HTTPS) para recibir las notificaciones."
                 )
-        # v1.2.0: PUBLIC_BASE_URL es OPCIONAL. Sin dominio público el bot
-        # emite pagos directos (POST /v1/payment, con payment_id consultable)
-        # y la conciliación funciona por consulta; sin IPN no se usan las
-        # facturas alojadas (su payment_id solo llega por webhook, porque
-        # GET /invoice/{id} no existe en la API real).
+            elif not self.nowpayments_ipn_secret:
+                problems.append(
+                    "NOWPAYMENTS_IPN_SECRET vacío: si llegara un callback de NOWPayments NO "
+                    "podría verificarse su firma HMAC-SHA512 y sería rechazado. Configura el "
+                    "IPN Secret del panel (misma clave en el panel y en la tienda)."
+                )
+        # v1.2.0: PUBLIC_BASE_URL es OPCIONAL pero es lo que habilita el IPN
+        # (v1.6.8: la única vía automática de payment_id). Ahora mismo el bot
+        # SIEMPRE emite facturas alojadas (POST /v1/invoice); sin dominio
+        # público la factura nace sin callback y el pago solo se detecta por
+        # minería de eventos ya recibidos o recuperación manual.
         if self.public_base_url and not self.public_base_url.startswith("https://"):
             problems.append(
                 "PUBLIC_BASE_URL configurado sin HTTPS: los webhooks IPN de "

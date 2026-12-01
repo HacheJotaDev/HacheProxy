@@ -5,7 +5,7 @@ Seguridad financiera:
 - Cada webhook se registra en webhook_events con deduplicación por hash del
   cuerpo: callbacks repetidos son no-ops idempotentes.
 - El estado y el importe recibido se VERIFICAN contra la API de NOWPayments
-  (GET /invoice/{id} o GET /payment/{id}) antes de considerar pagado un pedido.
+  (GET /payment/{payment_id}, solo x-api-key) antes de considerar pagado un pedido.
 - Una captura de pantalla o el botón «Ya pagué» NO son confirmaciones de pago.
 - Pagos parciales (se recibió menos de lo esperado) pasan a revisión humana.
 - Solo el proceso que gana la transición atómica is_final=True registra el
@@ -155,8 +155,7 @@ class PaymentService:
 
         Devuelve {"ok", "status": ok|auth_error|error, "http_status",
         "environment", "base_url", "alt_environment", "alt_ok",
-        "alt_http_status", "recommendation", "hint", "mock",
-        "jwt_configured" (v1.6.6) }.
+        "alt_http_status", "recommendation", "hint", "mock"}.
         """
         environment = self._environment_label()
         base_url = self.settings.nowpayments_base_url
@@ -165,17 +164,12 @@ class PaymentService:
             "https://api.nowpayments.io/v1" if self.settings.nowpayments_sandbox
             else "https://api-sandbox.nowpayments.io/v1"
         )
-        # v1.6.6 (BUG-01): diagnóstico de las credenciales JWT (sin valores).
-        # El cliente real expone la property has_jwt_credentials; el mock no
-        # la define (simulación: sin JWT real).
-        _jwt_attr = getattr(self.np, "has_jwt_credentials", None)
         result: dict = {
             "ok": False, "status": "error", "http_status": None,
             "environment": environment, "base_url": base_url,
             "alt_environment": alt_environment, "alt_base_url": alt_base_url,
             "alt_ok": None, "alt_http_status": None, "recommendation": "",
             "hint": "", "mock": False,
-            "jwt_configured": bool(_jwt_attr() if callable(_jwt_attr) else _jwt_attr),
         }
         try:
             await self.np.get_merchant_currencies()
@@ -441,24 +435,22 @@ class PaymentService:
     async def create_invoice_for_order(self, order: Order) -> Payment:
         """Genera la FACTURA ALOJADA de NOWPayments para un pedido awaiting_payment.
 
-        v1.6.0 — un solo formato de pago (requisito comercial, compatible con
-        la documentación oficial de la API):
-        - Factura alojada SIEMPRE (POST /v1/invoice): `pay_currency` e
-          `ipn_callback_url` son OPCIONALES y la respuesta trae
-          `invoice_url`, el enlace individual de pago («💳 Pagar ahora»).
-        - v1.6.7 — SIN email/contraseña del panel: si NOWPAYMENTS_PAY_CURRENCY
-          está configurado, la factura se completa con POST /v1/invoice-payment
-          (endpoint oficial «Create payment by invoice», SOLO x-api-key) y el
-          `payment_id` queda guardado DESDE LA CREACIÓN: el estado se consulta
-          con GET /v1/payment/{payment_id} y la conciliación NO necesita JWT.
-          La experiencia en Telegram NO cambia (mismo botón «💳 Pagar ahora»
-          con la misma página alojada de NOWPayments).
-        - Si invoice-payment falla (p. ej. moneda bajo el mínimo) la factura
-          SIGUE siendo válida: degradación controlada al modo v1.6.0 (la
-          moneda se elige en la página; el pago llega por IPN / respaldo JWT).
-        - Sin PUBLIC_BASE_URL no hay IPN: el pago se DESCUBRE por consulta
-          (payment_id conocido por la creación, minería de webhook_events o
-          listado opcional con JWT) al pulsar «Ya pagué» y en la conciliación.
+        v1.6.8 — flujo ORIGINAL v1.6.5 conservado EXACTO (requisito del titular):
+        - Factura alojada SIEMPRE (POST /v1/invoice): `pay_currency` es un campo
+          OPCIONAL de la documentación oficial y NUNCA se envía: el cliente
+          recibe el enlace de NOWPayments y elige LIBREMENTE cualquier
+          criptomoneda en la página («💳 Pagar ahora» intacto). No se fija
+          ninguna moneda y NO se pre-crea ningún pago (POST /v1/invoice-payment
+          exige fijar `pay_currency`: incompatible con la elección libre).
+        - `ipn_callback_url` se envía cuando hay PUBLIC_BASE_URL (requisito
+          oficial de los webhooks: HTTPS público). Es la vía por la que llega
+          el `payment_id` del pago que la página crea al elegir moneda — el
+          ÚNICO descubrimiento automático sin credenciales del panel (el
+          listado GET /v1/payment/?invoiceId= exige JWT: no se usa). Sin
+          PUBLIC_BASE_URL la factura se registra SIN IPN con auditoría
+          `payment.invoice_without_ipn`: el pago solo será detectable por la
+          minería de eventos ya recibidos o la recuperación manual con el
+          payment_id del panel.
         """
         # v1.3.1: pre-activación → sin pagos reales. Un pago aceptado sin
         # aprovisionamiento posible obligaría a reembolsar a mano.
@@ -476,12 +468,7 @@ class PaymentService:
         # (nunca binarios intermedios del estilo 12.340000000000001).
         price_amount = float((Decimal(total_cents) / Decimal(100)).quantize(Decimal("0.01")))
 
-        # v1.6.7: moneda fija OPCIONAL (NOWPAYMENTS_PAY_CURRENCY). Si crear la
-        # factura con ella es rechazado por 4xx (p. ej. por debajo del mínimo
-        # del par), se reintenta SIN moneda: el cliente vuelve a elegir en la
-        # página (modo v1.6.0) y la compra NUNCA se bloquea por la moneda.
-        pay_currency_cfg = (self.settings.nowpayments_pay_currency or "").strip().lower() or None
-        moneda_fija_valida = pay_currency_cfg is not None
+        ipn_url = self.settings.ipn_callback_url or None
         try:
             invoice = await self.np.create_invoice(
                 price_amount=price_amount,
@@ -489,50 +476,13 @@ class PaymentService:
                 order_id=order.number,
                 order_description=f"HacheProxy — pedido {order.number}",
                 # Opcional según la API: sin dominio público no se envía.
-                ipn_callback_url=self.settings.ipn_callback_url or None,
+                ipn_callback_url=ipn_url,
                 success_url=self.settings.public_base_url or None,
                 cancel_url=self.settings.public_base_url or None,
-                # v1.6.1: SOLO campos oficiales de Create Invoice. Nada de
-                # «fixed_rate» (400 real «fixed_rate is not allowed»).
-                pay_currency=pay_currency_cfg,
+                # v1.6.8: NUNCA se fija moneda (v1.6.1: solo campos oficiales,
+                # nada de «fixed_rate» — 400 real «fixed_rate is not allowed»).
             )
         except NpError as exc:
-            if pay_currency_cfg and exc.status_code is not None and 400 <= exc.status_code < 500:
-                logger.warning(
-                    "Factura con pay_currency=%s rechazada (HTTP %s); reintento sin moneda fija: %s",
-                    pay_currency_cfg, exc.status_code, exc,
-                )
-                try:
-                    invoice = await self.np.create_invoice(
-                        price_amount=price_amount,
-                        price_currency="usd",
-                        order_id=order.number,
-                        order_description=f"HacheProxy — pedido {order.number}",
-                        ipn_callback_url=self.settings.ipn_callback_url or None,
-                        success_url=self.settings.public_base_url or None,
-                        cancel_url=self.settings.public_base_url or None,
-                    )
-                except NpError as exc2:
-                    invoice = None  # type: ignore[assignment]
-                    invoice_exc: NpError = exc2
-                else:
-                    # La moneda fija fue RECHAZADA por la pasarela: la factura
-                    # queda en modo compatible y NO se intenta el pago con esa
-                    # misma moneda (volvería a rechazarse).
-                    moneda_fija_valida = False
-                    await audit.log(
-                        self.session, "payment.invoice_currency_fallback",
-                        actor_type="system", entity_type="order", entity_id=order.id,
-                        data={"pay_currency": pay_currency_cfg, "http_status": exc.status_code},
-                    )
-            else:
-                invoice = None  # type: ignore[assignment]
-                invoice_exc = exc
-        else:
-            invoice_exc = None
-        if invoice is None:
-            exc = invoice_exc
-            assert exc is not None
             if exc.status_code in (401, 403):
                 # Rechazo de autenticación: casi siempre un desajuste de
                 # entorno (clave de producción contra sandbox o viceversa).
@@ -566,45 +516,23 @@ class PaymentService:
             expires_at=datetime.now(timezone.utc) + timedelta(hours=self.settings.payment_expiry_hours),
             raw_payload={"mode": "invoice", "create_response": invoice.raw},
         )
-        # v1.6.7: pago creado DESDE LA FACTURA (POST /v1/invoice-payment,
-        # solo x-api-key) → payment_id conocido desde la creación. Un fallo
-        # aquí NO bloquea la compra: la factura sigue válida (modo v1.6.0) y
-        # el pago llegará por IPN, minería de eventos o respaldo JWT.
-        if pay_currency_cfg and moneda_fija_valida:
-            try:
-                np_pay = await self.np.create_payment_from_invoice(
-                    invoice_id=invoice.invoice_id,
-                    pay_currency=pay_currency_cfg,
-                    order_description=f"HacheProxy — pedido {order.number}",
-                )
-            except NpError as exc:
-                logger.warning(
-                    "POST /invoice-payment falló para la factura %s (la compra continúa en modo "
-                    "factura simple; el pago llegará por IPN): %s",
-                    invoice.invoice_id, exc,
-                )
-                payment.raw_payload = {
-                    **(payment.raw_payload or {}),
-                    "invoice_payment_error": {
-                        "class": self._classify_np_error(exc),
-                        "message": str(exc)[:300],
-                    },
-                }
-                await audit.log(
-                    self.session, "payment.invoice_payment_failed",
-                    actor_type="system", entity_type="order", entity_id=order.id,
-                    data={"invoice_id": invoice.invoice_id,
-                          "class": self._classify_np_error(exc),
-                          "http_status": exc.status_code},
-                )
-            else:
-                payment.payment_id = np_pay.payment_id
-                payment.pay_currency = np_pay.pay_currency or pay_currency_cfg
-                payment.raw_payload = {
-                    **(payment.raw_payload or {}),
-                    "mode": "invoice+payment",
-                    "invoice_payment": np_pay.raw,
-                }
+        # v1.6.8: sin PUBLIC_BASE_URL la factura nace SIN callback IPN. NO es
+        # un fallo de la compra (la página sigue válida y el cliente paga),
+        # pero el payment_id NO podrá llegar automáticamente: queda auditado
+        # para el diagnóstico «¿por qué no llegan las notificaciones?».
+        if not ipn_url:
+            logger.warning(
+                "Factura %s sin ipn_callback_url (PUBLIC_BASE_URL vacío): el payment_id "
+                "solo podrá adjuntarse por IPN configurado en el panel de NOWPayments, "
+                "minería de eventos ya recibidos o recuperación manual del admin.",
+                invoice.invoice_id,
+            )
+            await audit.log(
+                self.session, "payment.invoice_without_ipn",
+                actor_type="system", entity_type="order", entity_id=order.id,
+                data={"invoice_id": invoice.invoice_id,
+                      "reason": "sin PUBLIC_BASE_URL (configuración local)"},
+            )
         self.session.add(payment)
         await self.session.flush()
         await audit.log(
@@ -612,8 +540,7 @@ class PaymentService:
             actor_type="system", entity_type="order", entity_id=order.id,
             data={
                 "invoice_id": invoice.invoice_id, "amount_cents": total_cents,
-                "pay_currency": payment.pay_currency,
-                "payment_id_known": bool(payment.payment_id),
+                "ipn_callback": bool(ipn_url),
             },
         )
         return payment
@@ -799,153 +726,91 @@ class PaymentService:
         «sin actividad de pago» — el llamante distingue consulta exitosa
         vacía de error real (BUG-03).
 
-        v1.6.7: el email y la contraseña del panel son OPCIONALES. Precedencia:
-        1. Minería de webhook_events (IPN firmados ya recibidos; sin red ni
-           JWT): cada callback trae payment_id + estado; se elige el más
-           decisivo con la misma precedencia de estados.
-        2. Listado oficial GET /payment/?invoiceId=… SOLO si hay credenciales
-           JWT configuradas (opcionales). Sin ellas NO se intenta (antes la
-           API respondía 401 «Authorization header is empty»): se devuelve la
-           clase «no_discovery» para que ni el botón ni el conciliador lo
-           cuenten como error de la pasarela.
+        v1.6.8 — ÚNICA vía de descubrimiento: minería de webhook_events (IPN
+        firmados ya recibidos; sin red ni credenciales del panel). Cada
+        callback oficial trae payment_id + estado; se elige el más decisivo
+        con la misma precedencia de estados.
+
+        LIMITACIÓN OFICIAL documentada (no es un bug del bot): con la moneda
+        elegida por el cliente en la página de la factura, el pago se crea
+        DENTRO de NOWPayments y el listado GET /v1/payment/?invoiceId= — la
+        única consulta oficial por factura — exige un Bearer JWT de
+        POST /v1/auth con el email y la contraseña de la cuenta (el bot NO
+        almacena esas credenciales). Sin IPN recibido no existe payment_id
+        consultable: el resultado «no_discovery» NO es un error de la
+        pasarela; el pago se concilia cuando llegue el IPN o por la
+        recuperación manual con el payment_id del panel.
         La verificación FINANCIERA final siempre es GET /v1/payment/{payment_id}
         con x-api-key.
         """
         if not payment.invoice_id:
             return None, None
-        # --- 1) minería de eventos IPN firmados (sin JWT, sin red) ---
+        # --- minería de eventos IPN firmados (sin JWT, sin red) ---
         mined = await self._mined_payment_ids(str(payment.invoice_id))
-        if mined:
-            asociables = [
-                m for m in mined
-                if not (order_number and m["order_id"] and str(m["order_id"]) != str(order_number))
-            ]
-            excluded = [
-                {"payment_id": m["payment_id"], "reason": "order_id_mismatch"}
-                for m in mined
-                if m not in asociables
-            ]
-            payment.raw_payload = {
-                **(payment.raw_payload or {}),
-                "discovered_payments": [
-                    {"payment_id": m["payment_id"], "status": m["status"], "order_id": m["order_id"]}
-                    for m in mined
-                ],
-                **({"excluded_payments": excluded} if excluded else {}),
-            }
-            if excluded:
-                logger.warning(
-                    "Factura %s: %d evento(s) IPN descartado(s) por asociación inválida (%s)",
-                    payment.invoice_id, len(excluded), ", ".join(e["reason"] for e in excluded),
-                )
-            if not asociables:
-                logger.warning(
-                    "Factura %s: eventos IPN presentes pero ninguno asociable al pedido %s "
-                    "(order_id no coincide).",
-                    payment.invoice_id, order_number or "?",
-                )
-                return None, None
-            best = asociables[0]
-            # Continuidad: si ya conocíamos un payment_id y está entre los
-            # eventos asociables, manda el conocido (SOLO en el descubrimiento
-            # normal; la adopción de hermanos lo desactiva para poder elegir
-            # el candidato MÁS DECISIVO aunque sea otro payment_id).
-            if prefer_continuity and payment.payment_id:
-                for m in asociables:
-                    if m["payment_id"] == payment.payment_id:
-                        best = m
-                        break
+        if not mined:
             logger.info(
-                "Factura %s: payment_id %s recuperado de webhook_events (estado %s).",
-                payment.invoice_id, best["payment_id"], best["status"],
-            )
-            return (
-                NpPayment(
-                    payment_id=best["payment_id"],
-                    invoice_id=str(payment.invoice_id),
-                    payment_status=best["status"],
-                    status=best["status"],
-                    pay_currency=best["pay_currency"],
-                    order_id=best["order_id"],
-                    raw={"mined_event_id": best["event_id"], "source": "webhook_events"},
-                ),
-                None,
-            )
-        # --- 2) listado oficial por invoiceId — SOLO con JWT opcional ---
-        if not getattr(self.np, "has_jwt_credentials", True):
-            logger.info(
-                "Factura %s sin payment_id ni eventos IPN firmados: sin vía de descubrimiento "
-                "(credenciales JWT opcionales no configuradas).",
+                "Factura %s sin payment_id ni eventos IPN firmados: sin vía de "
+                "descubrimiento (el listado oficial por factura exige credenciales "
+                "del panel que esta tienda no almacena). El pago llegará por IPN o "
+                "recuperación manual.",
                 payment.invoice_id,
             )
             return None, "no_discovery"
-        try:
-            found = await self.np.list_payments_by_invoice(payment.invoice_id, limit=10)
-        except NpError as exc:
-            kind = self._classify_np_error(exc)
-            logger.warning(
-                "Descubrimiento de pago por invoiceId=%s falló (%s): %s",
-                payment.invoice_id, kind, exc,
-            )
-            return None, kind
-        candidates: list[NpPayment] = []
-        excluded: list[dict] = []
-        for row in found:
-            if not isinstance(row, NpPayment) or not row.payment_id:
-                continue
-            # Asociación estricta: solo pagos de ESTA factura y de ESTE pedido.
-            if row.invoice_id and str(row.invoice_id) != str(payment.invoice_id):
-                excluded.append({"payment_id": row.payment_id, "reason": "other_invoice"})
-                continue
-            if order_number and row.order_id and str(row.order_id) != str(order_number):
-                excluded.append({"payment_id": row.payment_id, "reason": "order_id_mismatch"})
-                continue
-            candidates.append(row)
-        # Auditoría completa del descubrimiento (sin montos sensibles: IDs y estados).
+        asociables = [
+            m for m in mined
+            if not (order_number and m["order_id"] and str(m["order_id"]) != str(order_number))
+        ]
+        excluded = [
+            {"payment_id": m["payment_id"], "reason": "order_id_mismatch"}
+            for m in mined
+            if m not in asociables
+        ]
         payment.raw_payload = {
             **(payment.raw_payload or {}),
             "discovered_payments": [
-                {
-                    "payment_id": c.payment_id,
-                    "status": c.effective_status,
-                    "order_id": c.order_id,
-                }
-                for c in candidates
+                {"payment_id": m["payment_id"], "status": m["status"], "order_id": m["order_id"]}
+                for m in mined
             ],
             **({"excluded_payments": excluded} if excluded else {}),
         }
         if excluded:
             logger.warning(
-                "Factura %s: %d transacción(es) descartada(s) por asociación inválida (%s)",
+                "Factura %s: %d evento(s) IPN descartado(s) por asociación inválida (%s)",
                 payment.invoice_id, len(excluded), ", ".join(e["reason"] for e in excluded),
             )
-        if not candidates:
-            if found:
-                # La pasarela devolvió pagos pero NINGUNO pertenece a este
-                # pedido/factura: no se adopta ninguno (evita contabilizar
-                # pagos ajenos). Se registra y se trata como «sin pago propio».
-                logger.warning(
-                    "Factura %s: %d transacciones informadas por la pasarela, ninguna "
-                    "asociable al pedido %s (order_id/invoice_id no coinciden).",
-                    payment.invoice_id, len(found), order_number or "?",
-                )
+        if not asociables:
+            logger.warning(
+                "Factura %s: eventos IPN presentes pero ninguno asociable al pedido %s "
+                "(order_id no coincide).",
+                payment.invoice_id, order_number or "?",
+            )
             return None, None
-        # Continuidad: si ya conocíamos un payment_id y sigue listado, manda
-        # (salvo en la adopción de hermanos, que elige el más decisivo).
+        best = asociables[0]
+        # Continuidad: si ya conocíamos un payment_id y está entre los
+        # eventos asociables, manda el conocido (SOLO en el descubrimiento
+        # normal; la adopción de hermanos lo desactiva para poder elegir
+        # el candidato MÁS DECISIVO aunque sea otro payment_id).
         if prefer_continuity and payment.payment_id:
-            for c in candidates:
-                if c.payment_id == payment.payment_id:
-                    return c, None
-        def _rank(c: NpPayment) -> int:
-            return self._CANDIDATE_RANK.get((c.effective_status or "").lower(), 0)
-
-        best: NpPayment | None = None
-        best_rank = -1
-        for c in candidates:  # orden oficial: más reciente primero
-            r = _rank(c)
-            if r > best_rank:
-                best, best_rank = c, r
-        return best, None
+            for m in asociables:
+                if m["payment_id"] == payment.payment_id:
+                    best = m
+                    break
+        logger.info(
+            "Factura %s: payment_id %s recuperado de webhook_events (estado %s).",
+            payment.invoice_id, best["payment_id"], best["status"],
+        )
+        return (
+            NpPayment(
+                payment_id=best["payment_id"],
+                invoice_id=str(payment.invoice_id),
+                payment_status=best["status"],
+                status=best["status"],
+                pay_currency=best["pay_currency"],
+                order_id=best["order_id"],
+                raw={"mined_event_id": best["event_id"], "source": "webhook_events"},
+            ),
+            None,
+        )
 
     async def _verify_with_api_strict(self, payment: Payment) -> tuple[NpPayment | None, str | None]:
         """v1.6.6 (BUG-03): verificación GET /payment/{payment_id} con clase de
@@ -964,10 +829,10 @@ class PaymentService:
         autenticado con x-api-key). Compatibilidad: envoltorio de la versión
         estricta que solo devuelve el pago (o None ante cualquier fallo).
 
-        v1.6.0: el payment_id llega por IPN (con dominio público) o por
-        descubrimiento con GET /payment/?invoiceId=… (sin dominio); GET
-        /invoice/{id} sigue sin existir en la API real (v1.2.0, 404
-        verificado en ambos entornos).
+        v1.6.8: el payment_id llega por el IPN firmado (callback por factura
+        o configurado a nivel de panel) y se descubre por minería de
+        webhook_events; GET /invoice/{id} sigue sin existir en la API real
+        (v1.2.0, 404 verificado en ambos entornos).
         """
         verified, _kind = await self._verify_with_api_strict(payment)
         return verified
@@ -1028,6 +893,10 @@ class PaymentService:
         # (no se pre-asigna: el UPDATE ... WHERE compara el estado EN BASE DE
         # DATOS para decidir quién gana la transición final).
         payment.invoice_status = status
+        if np.pay_currency:
+            # v1.6.8: la moneda la elige el cliente en la página; la que
+            # reporta la API verificada se registra para auditoría/soporte.
+            payment.pay_currency = np.pay_currency
         if np.actually_paid is not None:
             payment.actually_paid = Decimal(str(np.actually_paid))
         if np.pay_amount is not None:
@@ -1207,30 +1076,36 @@ class PaymentService:
         """Verificación manual (botón «Ya pagué»): consulta la API oficial y aplica.
 
         v1.6.6 (BUG-02/BUG-03): el resultado DISTINGUE la causa:
-        - "sin_payment_id": consulta EXITOSA sin pagos aún (mensaje «todavía
-          no consta actividad de pago»: es legítimo).
-        - "error_pasarela": NO se pudo consultar (401 sin JWT, 429, red,
-          timeout, 5xx, respuesta ilegible, o sin vía de descubrimiento).
-          NUNCA se muestra como «no hay actividad»: el cliente ve la
-          advertencia de verificación fallida y NO vuelve a pagar.
+        - "sin_payment_id": verificación EXITOSA sin evidencia de pago aún
+          (sin payment_id conocido y sin eventos IPN firmados recibidos).
+          Mensaje «todavía no consta actividad de pago»: es legítimo.
+        - "error_pasarela": NO se pudo consultar (429, red, timeout, 5xx,
+          respuesta ilegible). NUNCA se muestra como «no hay actividad»: el
+          cliente ve la advertencia de verificación fallida y NO vuelve a
+          pagar.
         - "sin_factura": pedido sin factura.
         - Estados de pago verificados: paid/partial/cancelled/refunded/…
 
-        v1.6.7: si el pago conocido sigue SIN actividad (waiting) y la factura
-        puede tener otro pago más decisivo (el cliente reintentó en la página
-        y pagó otro intento), se re-ejecuta el descubrimiento (minería de
-        eventos IPN + listado opcional con JWT) y se ADOPTA el hermano mejor
-        solo si su estado supera al actual (nunca rebobina).
+        v1.6.7/v1.6.8: si el pago conocido sigue SIN actividad (waiting) y la
+        factura puede tener otro pago más decisivo (el cliente reintentó en
+        la página y pagó otro intento), se re-ejecuta el descubrimiento
+        (minería de eventos IPN firmados) y se ADOPTA el hermano mejor solo
+        si su estado supera al actual (nunca rebobina).
         """
         res = await self.session.execute(select(Payment).where(Payment.order_id == order.id))
         payment = res.scalars().first()
         if payment is None:
             return "sin_factura"
         if not payment.payment_id:
-            # v1.6.0/1.6.6/1.6.7: factura alojada sin payment_id conocido: se
-            # descubre por minería de webhook_events y, si hay credenciales
-            # JWT (OPCIONALES), por el listado oficial GET /payment/?invoiceId.
+            # v1.6.0/1.6.6/1.6.8: factura alojada sin payment_id conocido:
+            # se descubre por la minería de webhook_events (IPN firmados ya
+            # recibidos). El listado oficial GET /payment/?invoiceId= exige
+            # JWT del panel (email/contraseña): NO se usa desde v1.6.8.
             discovered, err_kind = await self._discover_invoice_payment(payment, order.number)
+            if err_kind == "no_discovery":
+                # Sin eventos IPN aún: consulta EXITOSA sin evidencia de pago.
+                # Es el mensaje honesto «no consta actividad», no un error.
+                return "sin_payment_id"
             if err_kind is not None:
                 return "error_pasarela"
             if discovered is None or not discovered.payment_id:
@@ -1255,11 +1130,11 @@ class PaymentService:
         """v1.6.7: adopta un pago hermano MÁS DECISIVO de la misma factura.
 
         La página alojada puede generar VARIOS pagos (el cliente reintenta y
-        paga otro intento). Si el pago conocido sigue «waiting» y el
-        descubrimiento (eventos IPN firmados + listado opcional JWT) reporta
-        OTRO payment_id de ESTA factura/ESTE pedido con estado superior, se
-        adopta su payment_id y se verifica con GET /v1/payment/{id}. Nunca
-        rebobina: solo se adopta si el rank del candidato supera al actual.
+        paga otro intento). Si el pago conocido sigue «waiting» y la minería
+        de eventos IPN firmados reporta OTRO payment_id de ESTA factura/ESTE
+        pedido con estado superior, se adopta su payment_id y se verifica
+        con GET /v1/payment/{id}. Nunca rebobina: solo se adopta si el rank
+        del candidato supera al actual.
         """
         discovered, err_kind = await self._discover_invoice_payment(
             payment, order.number, prefer_continuity=False
@@ -1342,12 +1217,11 @@ class PaymentService:
         for payment in payments:
             is_partial_recheck = payment.payment_status == "partially_paid"
             try:
-                # v1.6.0/1.6.6/1.6.7: facturas alojadas sin payment_id: se
-                # descubre por minería de webhook_events y, SOLO si hay
-                # credenciales JWT (OPCIONALES), por el listado oficial. Sin
-                # ninguna de las dos vías NO es un error: se contabiliza como
-                # «sin vía de descubrimiento» y se continúa (el pago llegará
-                # por IPN o con la moneda fija en las facturas nuevas).
+                # v1.6.0/1.6.6/1.6.8: facturas alojadas sin payment_id: se
+                # descubre SOLO por la minería de webhook_events (IPN firmados
+                # ya recibidos). Sin eventos IPN NO es un error: se contabiliza
+                # como «sin vía de descubrimiento» y se continúa (el payment_id
+                # llegará con el IPN o por recuperación manual del panel).
                 if not payment.payment_id and payment.invoice_id:
                     order_number = None
                     order_row = await self.session.get(Order, payment.order_id)

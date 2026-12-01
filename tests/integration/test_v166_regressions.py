@@ -7,10 +7,14 @@ Incidente real (producción, primera compra):
 - Estado real en NOWPayments: partially_paid → finished (parcial ACEPTADO
   manualmente desde el panel del comercio).
 - HacheProxy seguía mostrando «Todavía no consta actividad de pago» porque:
-  BUG-01 GET /v1/payment/ exige Bearer JWT y el cliente solo enviaba x-api-key
-  (401 «Authorization header is empty»); BUG-03 el 401 se presentaba al cliente
-  como «sin actividad»; BUG-04 un finished tras un parcial nunca reconciliaba.
+  BUG-01 el descubrimiento dependía del listado GET /v1/payment/ (exige Bearer
+  JWT del panel — credenciales que la tienda NUNCA almacenó); BUG-03 el fallo
+  se presentaba al cliente como «sin actividad»; BUG-04 un finished tras un
+  parcial nunca reconciliaba.
 
+v1.6.8 (adaptación de los casos): la arquitectura es modelo BotUlp — solo
+API Key + IPN Secret, moneda elegida por el cliente en la página, payment_id
+entregado por el IPN firmado y descubierto por minería de webhook_events.
 Estas pruebas cubren los 16 casos obligatorios con respuestas SIMULADAS
 (mock + httpx.MockTransport). Sin cargos ni compras reales.
 
@@ -52,6 +56,18 @@ async def _crear_pedido_con_factura(env, telegram_id: int, *, defer: bool = True
         return order.id, payment.invoice_id
 
 
+async def _adjuntar_por_ipn(env, invoice_id: str) -> str:
+    """Simula el callback firmado «waiting» de la página: el cliente eligió
+    moneda y NOWPayments creó el pago; el IPN entrega el payment_id (v1.6.8)."""
+    pid = env.np.choose_currency_on_page(invoice_id, "ltc")
+    payload, sig = env.np.ipn_payload_for_payment(pid, "waiting")
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        await bundle.payments.handle_ipn(json.dumps(payload).encode(), sig)
+        await session.commit()
+    return pid
+
+
 async def _pulsar_ver_estado(client):
     """Recorre el bot hasta pulsar «Ver estado · <número>» del pedido."""
     await client.start()
@@ -60,21 +76,23 @@ async def _pulsar_ver_estado(client):
     await client.press(objetivo["text"])
 
 
-# ------------------------------------------------ BUG-01: JWT ausente / credenciales
+# ------------------------------------------------ BUG-01: 401 al verificar (v1.6.8)
 
 
-async def test_jwt_ausente_cliente_ve_advertencia_no_sin_actividad(env, monkeypatch):
-    """Caso 2 — JWT ausente (NpAuthError al descubrir): el botón «Ya pagué»
-    muestra la advertencia de verificación fallida, JAMÁS «sin actividad»."""
-    order_id, _invoice = await _crear_pedido_con_factura(env, 660)
+async def test_401_al_verificar_cliente_ve_advertencia_no_sin_actividad(env, monkeypatch):
+    """Caso 2 (adaptado v1.6.8) — la API rechaza la verificación (401, p. ej.
+    clave de otro entorno): el botón «Ya pagué» muestra la advertencia de
+    verificación fallida, JAMÁS «sin actividad»."""
+    order_id, invoice_id = await _crear_pedido_con_factura(env, 660)
+    pid = await _adjuntar_por_ipn(env, invoice_id)  # payment_id ya conocido
 
-    async def sin_jwt(invoice_id, *, limit=10):
+    async def sin_api_key(payment_id: str):
         raise NpAuthError(
-            "NOWPayments 401 en GET /payment/: Authorization header is empty",
+            "NOWPayments 401 en GET /payment/pay: Authorization header is empty",
             status_code=401,
         )
 
-    env.np.list_payments_by_invoice = sin_jwt
+    env.np.get_payment = sin_api_key
     client = await make_client(env, monkeypatch, 660)
     await _pulsar_ver_estado(client)
     text = client.text()
@@ -87,26 +105,26 @@ async def test_jwt_ausente_cliente_ve_advertencia_no_sin_actividad(env, monkeypa
         assert order.status == "awaiting_payment"
 
 
-async def test_config_sin_moneda_ni_jwt_emite_recomendacion_en_arranque():
-    """Caso 5 (adaptado v1.6.7) — la ausencia de credenciales JWT ya NO es un
-    problema: son OPCIONALES. Con clave API configurada, sin moneda fija y
-    sin JWT el arranque solo RECOMIENDA NOWPAYMENTS_PAY_CURRENCY (pago creado
-    desde la factura, payment_id desde la creación, verificación con solo la
-    API key) — sin exponer valores."""
-    s = build_settings(_env_file=None, nowpayments_api_key="k-demo")
+async def test_config_produccion_exige_dominio_e_ipn_secret():
+    """Caso 5 (adaptado v1.6.8) — en producción, los avisos de arranque
+    señalan lo que habilita la detección: PUBLIC_BASE_URL (callback IPN) y
+    NOWPAYMENTS_IPN_SECRET (firma). NUNCA piden credenciales del panel ni
+    recomiendan fijar moneda, y no exponen valores."""
+    s = build_settings(_env_file=None, app_env="production",
+                       nowpayments_api_key="CLAVE-DEMO",
+                       nowpayments_ipn_secret="SECRETO-DEMO")
     msgs = " ".join(s.validate_runtime())
-    assert "NOWPAYMENTS_PAY_CURRENCY" in msgs
-    assert "OPCIONAL" in msgs.upper()
-    # con moneda fija: sin aviso (el payment_id llega desde la creación)
-    s2 = build_settings(_env_file=None, nowpayments_api_key="k-demo",
-                        nowpayments_pay_currency="ltc")
-    assert "NOWPAYMENTS_PAY_CURRENCY" not in " ".join(s2.validate_runtime())
-    # con credenciales JWT (opcionales): tampoco hay aviso
-    s3 = build_settings(_env_file=None, nowpayments_api_key="k-demo",
-                        nowpayments_auth_email="a@b.c", nowpayments_auth_password="x")
-    assert "NOWPAYMENTS_PAY_CURRENCY" not in " ".join(s3.validate_runtime())
-    # sin clave API: tampoco (modo mock)
-    assert "NOWPAYMENTS_PAY_CURRENCY" not in " ".join(build_settings(_env_file=None).validate_runtime())
+    assert "PUBLIC_BASE_URL vacío" in msgs  # sin dominio no hay callback IPN
+    assert "NOWPAYMENTS_PAY_CURRENCY" not in msgs
+    assert "NOWPAYMENTS_AUTH_EMAIL" not in msgs
+    s2 = build_settings(_env_file=None, app_env="production",
+                        nowpayments_api_key="CLAVE-DEMO",
+                        nowpayments_sandbox=False,
+                        public_base_url="https://bot.example.com")
+    msgs2 = " ".join(s2.validate_runtime())
+    assert "IPN secret" in msgs2  # producción sin IPN secret: notificaciones no verificables
+    for texto in (msgs, msgs2):
+        assert "CLAVE-DEMO" not in texto and "SECRETO-DEMO" not in texto
 
 
 # ------------------------------------------------ BUG-03: botón «Ya pagué»
@@ -115,12 +133,13 @@ async def test_config_sin_moneda_ni_jwt_emite_recomendacion_en_arranque():
 async def test_boton_ya_pague_429_y_errores_temporales(env, monkeypatch):
     """Caso 11 (y 6) — HTTP 429 y errores temporales del proveedor: el cliente
     ve la advertencia honesta; el pedido queda intacto y no se cancela."""
-    order_id, _invoice = await _crear_pedido_con_factura(env, 661)
+    order_id, invoice_id = await _crear_pedido_con_factura(env, 661)
+    await _adjuntar_por_ipn(env, invoice_id)
 
-    async def saturado(invoice_id, *, limit=10):
-        raise NpError("NOWPayments 429 en GET /payment/: Too many requests", status_code=429)
+    async def saturado(payment_id: str):
+        raise NpError("NOWPayments 429 en GET /payment/pay: Too many requests", status_code=429)
 
-    env.np.list_payments_by_invoice = saturado
+    env.np.get_payment = saturado
     client = await make_client(env, monkeypatch, 661)
     await _pulsar_ver_estado(client)
     assert MSG_NO_VERIFICADO in client.text()
@@ -143,10 +162,11 @@ async def test_boton_ya_pague_sin_actividad_legitima(env, monkeypatch):
 
 
 async def test_boton_ya_pague_con_pago_descubierto_completa(env, monkeypatch):
-    """Complemento del caso 11 — tras elegir moneda y pagar, el botón descubre
-    el pago (GET /payment/?invoiceId con JWT) y completa el pedido."""
+    """Complemento del caso 11 — tras el IPN que entrega el payment_id y el
+    pago finished en la pasarela, el botón verifica con GET /payment/{id}
+    (solo API key) y completa el pedido."""
     order_id, invoice_id = await _crear_pedido_con_factura(env, 663)
-    pid = env.np.choose_currency_on_page(invoice_id, "ltc")
+    pid = await _adjuntar_por_ipn(env, invoice_id)
     env.np.settle_payment(pid, "finished")
     client = await make_client(env, monkeypatch, 663)
     await _pulsar_ver_estado(client)
@@ -162,16 +182,33 @@ async def test_boton_ya_pague_con_pago_descubierto_completa(env, monkeypatch):
 # ------------------------------------------------ BUG-02: asociación de pagos
 
 
+def _evento_ipn(invoice_id: str, pid: str, status: str, order_id: str) -> WebhookEvent:
+    """Evento IPN registrado con firma válida (como lo deja handle_ipn)."""
+    return WebhookEvent(
+        source="nowpayments", event_type=status,
+        external_id=invoice_id, dedup_key=f"reg-{pid}-{status}",
+        signature_valid=True, status="ignored", error="unknown_payment",
+        payload={"invoice_id": invoice_id, "payment_id": pid,
+                 "payment_status": status, "pay_currency": "ltc",
+                 "order_id": order_id},
+    )
+
+
 async def test_factura_con_multiples_pagos_elige_el_decisivo(env, monkeypatch):
     """Caso 8 — varios pagos asociados a la factura (reintentos del cliente en
-    la página): NO se toma «el primero» a ciegas; se valida la asociación
-    (invoice_id/order_id) y se adopta el más decisivo (finished), auditando
-    todos los candidatos en raw_payload."""
+    la página): NO se toma «el primero» a ciegas; la minería valida la
+    asociación (invoice_id/order_id) y adopta el más decisivo (finished),
+    auditando todos los candidatos en raw_payload."""
     order_id, invoice_id = await _crear_pedido_con_factura(env, 664)
     p1 = env.np.choose_currency_on_page(invoice_id, "ltc")
     env.np.settle_payment(p1, "expired")                # 1er intento: expiró
     p2 = env.np.add_invoice_payment(invoice_id, "finished", currency="ltc",
                                     actually_paid=0.9)  # 2º intento: pagado
+    async with env.sm() as session:
+        order = await session.get(Order, order_id)
+        session.add(_evento_ipn(invoice_id, p1, "expired", order.number))
+        session.add(_evento_ipn(invoice_id, p2, "finished", order.number))
+        await session.commit()
     async with env.sm() as session:
         bundle = env.container.bundle(session)
         order = await session.get(Order, order_id)
@@ -195,12 +232,16 @@ async def test_factura_con_multiples_pagos_elige_el_decisivo(env, monkeypatch):
 
 
 async def test_pagos_ajenos_a_la_factura_no_se_contabilizan(env, monkeypatch):
-    """Caso 8 (validación) — una transacción con order_id de OTRO pedido no se
-    adopta aunque la pasarela la liste: no se contabilizan pagos ajenos."""
+    """Caso 8 (validación) — un evento IPN con order_id de OTRO pedido no se
+    adopta aunque llegue firmado: no se contabilizan pagos ajenos."""
     order_id, invoice_id = await _crear_pedido_con_factura(env, 665)
     p_ajeno = env.np.add_invoice_payment(invoice_id, "finished", currency="ltc")
     # el pago ajeno apunta a OTRO pedido (como una transacción de otro proyecto)
     env.np._payments[p_ajeno]["order_id"] = "HJ-OTRO-PEDIDO-999"
+    async with env.sm() as session:
+        order = await session.get(Order, order_id)
+        session.add(_evento_ipn(invoice_id, p_ajeno, "finished", "HJ-OTRO-PEDIDO-999"))
+        await session.commit()
     async with env.sm() as session:
         bundle = env.container.bundle(session)
         order = await session.get(Order, order_id)
@@ -255,8 +296,8 @@ async def test_parcial_aceptado_reconcilia_como_finished(env, monkeypatch):
     env.np.set_status(invoice_id, "finished", actually_paid=0.5)
     reconciler = Reconciler(env.container)
     report = await reconciler.tick()
-    assert report["payments"]["paid"] >= 1
     assert report["payments"]["partial_rechecked"] >= 1
+    assert report["payments"]["paid"] >= 1
     async with env.sm() as session:
         order = await session.get(Order, order_id)
         assert order.status == "completed"
@@ -364,7 +405,7 @@ async def test_conciliador_aisla_el_fallo_de_un_pedido(env, monkeypatch):
     conciliación de los demás (aislamiento por pedido + diagnóstico por clase)."""
     await seed_catalog(env)
     user = await make_user(env, 671)
-    env.np.defer_invoice_payment = False
+    env.np.defer_invoice_payment = True
     ids: list[str] = []
     async with env.sm() as session:
         bundle = env.container.bundle(session)
@@ -375,22 +416,22 @@ async def test_conciliador_aisla_el_fallo_de_un_pedido(env, monkeypatch):
             ids.append(payment.invoice_id)
         await session.commit()
 
-    from app.integrations.nowpayments.mock import MockNowPaymentsClient
+    # IPN «waiting» por factura: los payment_id quedan conocidos (v1.6.8)
+    pids = {iid: await _adjuntar_por_ipn(env, iid) for iid in ids}
+    env.np.settle_payment(pids[ids[1]], "finished")
 
-    _listado_original = MockNowPaymentsClient.list_payments_by_invoice
-    falla = {ids[0]}  # el 1er pedido falla; el 2º paga
+    get_payment_original = env.np.get_payment
+    falla = {pids[ids[0]]}  # el 1er pedido falla; el 2º paga
 
-    async def listado_selectivo(self, invoice_id, *, limit=10):
-        if invoice_id in falla:
+    async def get_selectivo(payment_id: str):
+        if payment_id in falla:
             raise NpAuthError(
-                "NOWPayments 401 en GET /payment/: Authorization header is empty",
+                "NOWPayments 401 en GET /payment/pay: Authorization header is empty",
                 status_code=401,
             )
-        pid = self.choose_currency_on_page(invoice_id, "btc")
-        self.settle_payment(pid, "finished")
-        return await _listado_original(self, invoice_id, limit=limit)
+        return await get_payment_original(payment_id)
 
-    env.np.list_payments_by_invoice = listado_selectivo.__get__(env.np)
+    env.np.get_payment = get_selectivo
     reconciler = Reconciler(env.container)
     report = await reconciler.tick()
     stats = report["payments"]
@@ -412,14 +453,13 @@ async def test_recuperacion_pedido_anterior_a_la_actualizacion(env, monkeypatch)
     real ya «finished» en NOWPayments (parcial aceptado) se concilia por
     consulta auténtica. Sin nueva factura, sin UPDATE manual, sin re-pago."""
     order_id, invoice_id = await _crear_pedido_con_factura(env, 672)
-    pid = env.np.choose_currency_on_page(invoice_id, "ltc")
+    pid = await _adjuntar_por_ipn(env, invoice_id)
     env.np.settle_payment(pid, "finished")
     # Estado PRE-upgrade: payment marcado parcial y FINAL (bloqueado por el
     # bug), con 3 días de antigüedad (fuera de la ventana de 48 h) y pedido en
     # revisión — tal como quedó el pedido real del incidente.
     async with env.sm() as session:
         payment = (await session.execute(select(Payment))).scalar_one()
-        payment.payment_id = pid
         payment.is_final = True
         payment.payment_status = "partially_paid"
         payment.created_at = datetime.now(timezone.utc) - timedelta(days=3)
@@ -447,7 +487,7 @@ async def test_verificaciones_simultaneas_sin_duplicar_operaciones(env, monkeypa
     """Caso 15 — Telegram («Ya pagué»), IPN y conciliador compiten por el mismo
     pedido: un único resultado financiero (idempotencia)."""
     order_id, invoice_id = await _crear_pedido_con_factura(env, 673)
-    pid = env.np.choose_currency_on_page(invoice_id, "ltc")
+    pid = await _adjuntar_por_ipn(env, invoice_id)
     env.np.settle_payment(pid, "finished")
 
     # 1) conciliador gana la transición
@@ -467,7 +507,7 @@ async def test_verificaciones_simultaneas_sin_duplicar_operaciones(env, monkeypa
         r_btn = await bundle.payments.check_order_payment(order)
         await session.commit()
     assert r_ipn["status"] in {"processed", "duplicate"}
-    assert r_btn in {"paid", "already_final", "finished", "ok", "in_progress"}
+    assert r_btn in {"paid", "already_final", "finished", "ok", "in_progress", "stale_event"}
     async with env.sm() as session:
         revenues = (await session.execute(
             select(LedgerEntry).where(LedgerEntry.entry_type == "revenue")
@@ -486,9 +526,7 @@ async def test_sin_secretos_en_diagnosticos_de_configuracion():
     """Caso 16 — ausencia de secretos en mensajes/diagnósticos: el aviso de
     configuración nunca imprime valores (solo nombres de variables)."""
     s = build_settings(_env_file=None, nowpayments_api_key="CLAVE-DEMO-123",
-                       nowpayments_auth_email="demo@example.invalid",
-                       nowpayments_auth_password="PASS-DEMO-456")
+                       nowpayments_ipn_secret="SECRETO-DEMO-456")
     msgs = " ".join(s.validate_runtime())
     assert "CLAVE-DEMO-123" not in msgs
-    assert "PASS-DEMO-456" not in msgs
-    assert "demo@example.invalid" not in msgs
+    assert "SECRETO-DEMO-456" not in msgs

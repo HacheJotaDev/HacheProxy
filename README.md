@@ -32,7 +32,7 @@ Telegram (long polling o webhook)
         ├── Services: precios · catálogo · pedidos · pagos · libro contable
         │        │
         │        ├── HProxy API (/api/v1)   ← X-API-Key + X-Reseller-Customer-Id + Idempotency-Key
-        │        └── NOWPayments API (v1)   ← x-api-key · IPN firmado HMAC-SHA512 · JWT OPCIONAL (solo respaldo, v1.6.7)
+        │        └── NOWPayments API (v1)   ← x-api-key · IPN firmado HMAC-SHA512 (modelo BotUlp, v1.6.8)
         │
    FastAPI :8000 ── /health · /webhook/nowpayments · /webhook/telegram (opcional)
         │
@@ -45,10 +45,9 @@ Telegram (long polling o webhook)
 Modelo de dinero (verificado en la documentación de HProxy):
 
 1. El cliente paga TU precio (costo negociado × recargo) en cripto vía NOWPayments.
-2. El pago se **verifica contra la API oficial** (webhook firmado + consulta `GET /payment/{id}`
-   con x-api-key; desde v1.6.7 el pago se crea DESDE la factura con `POST /v1/invoice-payment`
-   — endpoint oficial, solo x-api-key — y el `payment_id` queda guardado desde la creación;
-   el listado `GET /v1/payment/?invoiceId=…` con Bearer JWT queda como respaldo OPCIONAL).
+2. El pago se **verifica contra la API oficial** (webhook firmado con el IPN Secret + consulta
+   `GET /payment/{id}` con x-api-key; el `payment_id` llega por el IPN firmado — el cliente
+   elige LIBREMENTE la criptomoneda en la página de NOWPayments, flujo v1.6.5 intacto).
 3. Se abona crédito al cliente final en HProxy (`PUT /customer/credit`, idempotente por `request_id`).
 4. Se crea la orden como ese cliente (`POST /orders` con `Idempotency-Key`): HProxy cobra
    a tu balance la tarifa negociada y descuenta el crédito en la misma transacción.
@@ -142,12 +141,12 @@ docker compose run --rm app python scripts/costs_report.py --coins
 ## Activación a producción (cuando decidas abrir)
 
 1. `.env` (la actualización de código nunca lo toca): `HPROXY_API_MODE=live`,
-   `HPROXY_API_KEY`, `NOWPAYMENTS_API_KEY` (+ `NOWPAYMENTS_SANDBOX=false` para
-   cobrar de verdad) y, recomendado desde v1.6.7, `NOWPAYMENTS_PAY_CURRENCY=ltc`
-   (crea el pago desde la factura con SOLO la API key, sin email ni contraseña).
-   Las credenciales del panel (`NOWPAYMENTS_AUTH_EMAIL` +
-   `NOWPAYMENTS_AUTH_PASSWORD`) son OPCIONALES: solo alimentan el respaldo de
-   descubrimiento por listado (GET /v1/payment/?invoiceId). Sin esto, **primero**
+   `HPROXY_API_KEY`, `NOWPAYMENTS_API_KEY`, `NOWPAYMENTS_IPN_SECRET`
+   (+ `NOWPAYMENTS_SANDBOX=false` para cobrar de verdad) y `PUBLIC_BASE_URL`
+   (HTTPS: habilita el callback IPN por el que llega el `payment_id`).
+   Desde v1.6.8 (modelo BotUlp) NO hay más credenciales: sin email ni
+   contraseña del panel y sin moneda fija — el cliente elige libremente la
+   criptomoneda en la página de NOWPayments. Sin esto, **primero**
    edita `.env` y **después** lanza
    `scripts/update.sh` — al arrancar con simuladores la app se niega a iniciar.
 2. Arranque verificado (automático): el saldo del proveedor se re-verifica y el
@@ -168,18 +167,23 @@ docker compose run --rm app python scripts/costs_report.py --coins
 - Dinero **siempre** en céntimos enteros; `Decimal` para cálculos; nunca `float`.
 - Transiciones de estado atómicas (`UPDATE ... WHERE status=...`): pedidos simultáneos no duplican efectos.
 - IPN: firma HMAC-SHA512 oficial obligatoria + token en la ruta + deduplicación por hash.
-- JWT de NOWPayments: OPCIONAL desde v1.6.7 (solo respaldo de descubrimiento);
-  renovado y reintentado una vez ante 401 cuando se configura. Credenciales y
-  token JAMÁS se registran en logs, alertas o mensajes (filtro de secretos activo).
-- v1.6.7: el pago se crea desde la factura (POST /v1/invoice-payment, solo
-  x-api-key) y el payment_id queda guardado desde la creación: la verificación
-  y la conciliación funcionan SIN email ni contraseña del panel.
+- Credenciales de la pasarela (v1.6.8, modelo BotUlp): SOLO API Key + IPN Secret.
+  El cliente NO contiene código JWT ni de pagos con moneda fija (el listado por
+  factura y `POST /v1/auth` exigen credenciales del panel que esta tienda no
+  almacena). Los secretos JAMÁS se registran en logs, alertas o mensajes
+  (filtro de secretos activo).
+- Detección (v1.6.8): el payment_id llega por el IPN firmado y se descubre por
+  minería de webhook_events; la verificación y la conciliación funcionan con
+  solo la API key (GET /v1/payment/{id}).
 - La máquina de estados de pagos es MONÓTONA: webhooks duplicados son no-ops y los
   eventos fuera de orden no rebobinan pedidos; `partially_paid` (parcial pendiente) va a
   revisión humana y `finished` (parcial aceptado por el comercio en el panel) concilia
   con auditoría.
 - El importe y estado del pago se **re-verifican contra la API** de NOWPayments antes de aprovisionar (`GET /v1/payment/{id}`; los endpoints del cliente están verificados contra la documentación oficial).
-- **Funciona con o sin dominio**: sin `PUBLIC_BASE_URL` se emiten pagos directos (dirección fija + importe exacto) conciliables por consulta; con dominio HTTPS, facturas alojadas con página de pago + IPN firmado.
+- **Factura alojada SIEMPRE** (v1.6.0): con o sin dominio, el cliente recibe el enlace de
+  NOWPayments y elige la criptomoneda en su página. Con `PUBLIC_BASE_URL` (HTTPS) el IPN
+  firmado entrega el payment_id al instante; sin dominio, la factura nace sin callback
+  (auditado) y el pago se detecta por minería de eventos ya recibidos o recuperación manual.
 - Pagos parciales → revisión humana; nunca se entregan productos por pagos incompletos.
 - Aprovisionamiento con `Idempotency-Key` estable: reintentos nunca cobran dos veces.
 - Deriva de precio: si el costo vigente supera la tolerancia, el pedido se detiene y pasa a revisión.

@@ -2,6 +2,66 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.6.8] — 2026-12-01
+
+**Flujo original v1.6.5 restaurado EXACTO + modelo BotUlp definitivo** (requisito
+del titular): el cliente recibe el enlace de NOWPayments y elige LIBREMENTE
+cualquier criptomoneda en su página; NO se fija ninguna moneda, NO se modifican
+la generación de enlaces ni la creación de facturas y NO existen credenciales
+nuevas obligatorias. La tienda funciona SOLO con **API Key + IPN Secret**.
+
+### Por qué se revierte el pago pre-creado de v1.6.7
+`POST /v1/invoice-payment` («Create payment by invoice») exige fijar
+`pay_currency` — es INCOMPATIBLE con la libre elección de criptomoneda en la
+página alojada. Mantenerlo hubiera fijado la moneda de todos los pagos. Se
+elimina del cliente junto con el JWT:
+
+- `POST /v1/auth` y el Bearer JWT (v1.6.6 BUG-01) eliminados del cliente: el
+  listado `GET /v1/payment/?invoiceId=` exige credenciales del panel
+  (email + contraseña) que esta tienda NUNCA almacenará. Sin ese código ni
+  esas variables de configuración (`NOWPAYMENTS_PAY_CURRENCY`,
+  `NOWPAYMENTS_AUTH_EMAIL`, `NOWPAYMENTS_AUTH_PASSWORD` dejan de existir).
+- `create_invoice` NUNCA envía `pay_currency` (campo OPCIONAL oficial: «If not
+  specified, can be chosen on the invoice_url»): flujo v1.6.5 intacto, misma
+  pantalla «💳 Pagar ahora».
+- Autenticación del cliente: SOLO `x-api-key` en todos los endpoints usados
+  (POST /invoice, GET /payment/{id}, GET /merchant/coins, GET /min-amount).
+
+### Detección, verificación y conciliación (lo único que cambia)
+- **Detección**: el `payment_id` llega por el **IPN firmado** (HMAC-SHA512 con
+  el IPN Secret) — callback por factura (`ipn_callback_url` con
+  `PUBLIC_BASE_URL`) o configurado a nivel de panel. Es la ÚNICA vía automática
+  cuando la moneda se elige en la página (limitación OFICIAL documentada: el
+  listado por factura exige JWT del panel). Sin `PUBLIC_BASE_URL` la factura se
+  registra sin callback con auditoría `payment.invoice_without_ipn` y el
+  arranque avisa con el diagnóstico exacto.
+- **Verificación**: `GET /v1/payment/{payment_id}` con x-api-key, intacta. La
+  moneda que reporta la API verificada se registra en el pago (auditoría).
+- **Descubrimiento**: minería de `webhook_events` (IPN firmados ya recibidos,
+  sin red ni credenciales del panel) como única vía; sin eventos el resultado
+  es `no_discovery` — «todavía no consta actividad de pago» honesto, NO error
+  de pasarela (BUG-03 preservado).
+- **Conciliación**: idéntica a v1.6.6 (parcial→finished, aislamiento por pago,
+  minería + recuperación manual con payment_id del panel y
+  `recover_order_payment`).
+
+### Conservado de versiones posteriores (correcciones válidas)
+- v1.6.6: máquina de estados MONÓTONA, IPN idempotente (dedup por hash),
+  mensajes honestos del botón, asociación estricta invoice/order (no se
+  contabilizan pagos ajenos), conciliador con aislamiento por pago.
+- v1.6.7: minería de webhook_events, adopción de hermano decisivo
+  (`payment.readopted_sibling`), recuperación manual verificada del admin y
+  rechazo de payment_id ajenos (`payment.recover_rejected`).
+
+### Pruebas
+- 279 passed, 1 skipped. Sustituciones: `test_np_jwt_client` →
+  `test_np_client_v168` (cliente sin código JWT, factura sin `pay_currency`,
+  401 sin reintentos, secretos fuera de logs); `test_v167_regressions` →
+  `test_v168_regressions` (flujo completo sin credenciales del panel, minería,
+  adopción de hermano, conciliador, recuperación, garantía HTTP sin
+  Authorization y sin moneda); adaptados v1.6.0/v1.6.6/v1.2.0 (descubrimiento
+  por IPN/minería en lugar del listado por JWT).
+
 ## [1.6.7] — 2026-12-01
 
 NOWPayments **sin email ni contraseña del panel**: toda la integración funciona

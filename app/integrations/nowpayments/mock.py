@@ -58,32 +58,6 @@ class MockNowPaymentsClient:
         self.defer_invoice_payment: bool = False
         self.merchant_coins_mode: str = "dict"
         self.fail_currencies: bool = False   # /currencies público falla (red)
-        # v1.6.7: credenciales JWT SIMULADAS del panel. Por defecto presentes
-        # (conserva la semántica v1.6.6 en las pruebas existentes); los tests
-        # de la arquitectura sin email/contraseña las quitan explícitamente
-        # con clear_jwt_credentials().
-        self._auth_email = "mock-panel@example.invalid"
-        self._auth_password = "mock-panel-pass"
-        # v1.6.7: POST /invoice-payment del mock puede fallar (p. ej. moneda
-        # bajo el mínimo) para probar el fallback a factura simple.
-        self.fail_invoice_payment: bool = False
-
-    # ---------------- credenciales JWT simuladas (v1.6.7) ----------------
-
-    @property
-    def has_jwt_credentials(self) -> bool:
-        """Misma interfaz que NowPaymentsClient: True si hay credenciales
-        simuladas configuradas (por defecto sí, para las pruebas v1.6.6)."""
-        return bool(self._auth_email and self._auth_password)
-
-    def set_jwt_credentials(self, email: str, password: str) -> None:
-        self._auth_email = email
-        self._auth_password = password
-
-    def clear_jwt_credentials(self) -> None:
-        """Simula la VPS SIN email/contraseña del panel (postura v1.6.7)."""
-        self._auth_email = ""
-        self._auth_password = ""
 
     async def aclose(self) -> None:  # pragma: no cover
         return None
@@ -98,7 +72,6 @@ class MockNowPaymentsClient:
         ipn_callback_url: str | None = None,
         success_url: str | None = None,
         cancel_url: str | None = None,
-        pay_currency: str | None = None,
     ) -> NpInvoice:
         iid = f"mock_inv_{uuid.uuid4().hex[:12]}"
         pid = None if self.defer_invoice_payment else f"mock_pay_{uuid.uuid4().hex[:12]}"
@@ -108,33 +81,23 @@ class MockNowPaymentsClient:
             "status": "waiting",
             "price_amount": float(price_amount),
             "price_currency": price_currency,
-            "pay_currency": pay_currency,
+            "pay_currency": None,  # v1.6.8: la moneda se elige EN LA PÁGINA (nunca fija)
             "order_id": order_id,
         }
         if pid is not None:
-            self._payments[pid] = {
-                "payment_id": pid,
-                "invoice_id": iid,
-                "payment_status": "waiting",
-                "price_amount": float(price_amount),
-                "price_currency": price_currency,
-                "pay_amount": float(price_amount),
-                "pay_currency": pay_currency or "btc",
-                "actually_paid": 0.0,
-                "outcome_amount": 0.0,
-                "outcome_currency": "usd",
-                "order_id": order_id,
-            }
-            # v1.6.6: el listado por invoiceId también ve el pago directo.
-            self._payments_by_invoice.setdefault(iid, []).append(pid)
-            self._created_seq[pid] = len(self._created_seq)
+            # Compatibilidad con pruebas históricas: el pago se materializa al
+            # crear la factura con una moneda por defecto (como si el cliente
+            # ya hubiera elegido en la página). El pid registrado es el que
+            # devuelve la creación (mismo id en la factura y en el pago).
+            pid = self._create_invoice_payment(iid, "btc")
+            self._invoices[iid]["payment_id"] = pid
         return NpInvoice(
             invoice_id=iid,
             invoice_url=f"https://mock.nowpayments.demo/payment/?iid={iid}",
             order_id=order_id,
             price_amount=price_amount,
             price_currency=price_currency,
-            pay_currency=pay_currency,
+            pay_currency=None,  # v1.6.8: nunca se fija moneda al crear la factura
             status="waiting",
             raw={"mock": True},
         )
@@ -184,45 +147,6 @@ class MockNowPaymentsClient:
             outcome_currency=None,
             order_id=order_id,
             raw={"mock": True, "pay_address": pay["pay_address"]},
-        )
-
-    async def create_payment_from_invoice(
-        self,
-        *,
-        invoice_id: str,
-        pay_currency: str,
-        order_description: str | None = None,
-        customer_email: str | None = None,
-    ) -> NpPayment:
-        """POST /invoice-payment (v1.6.7): crea el pago DE la factura con una
-        moneda concreta y devuelve el payment_id desde la creación — igual
-        que la API real: después se verifica con GET /payment/{id} sin JWT."""
-        inv = self._invoices.get(invoice_id)
-        if not inv:
-            raise NpError(f"Factura mock no encontrada: {invoice_id}", status_code=404)
-        if self.fail_invoice_payment:
-            raise NpError(
-                "NOWPayments 400 en POST /invoice-payment: PAYMENT_MIN_AMOUNT error",
-                status_code=400,
-            )
-        pid = self._create_invoice_payment(invoice_id, (pay_currency or "btc").lower())
-        inv["payment_id"] = pid
-        inv["pay_currency"] = (pay_currency or "btc").lower()
-        pay = self._payments[pid]
-        return NpPayment(
-            payment_id=pid,
-            invoice_id=invoice_id,
-            payment_status=pay["payment_status"],
-            status=pay["payment_status"],
-            price_amount=pay["price_amount"],
-            price_currency=pay["price_currency"],
-            pay_amount=pay["pay_amount"],
-            pay_currency=pay["pay_currency"],
-            actually_paid=pay["actually_paid"],
-            outcome_amount=pay["outcome_amount"],
-            outcome_currency=pay["outcome_currency"],
-            order_id=pay["order_id"],
-            raw={"mock": True, "endpoint": "/invoice-payment"},
         )
 
     async def get_invoice(self, invoice_id: str) -> NpPayment:  # pragma: no cover
@@ -285,36 +209,6 @@ class MockNowPaymentsClient:
         )
         inv.setdefault("extra_payment_ids", []).append(pid)
         return pid
-
-    async def list_payments_by_invoice(
-        self, invoice_id: str, *, limit: int = 10
-    ) -> list[NpPayment]:
-        """v1.6.0: GET /payment/?invoiceId=… del mock: pagos de la factura.
-
-        v1.6.6: puede devolver VARIOS pagos (un intento por selección de
-        moneda), del más RECIENTE al más antiguo, como la API oficial."""
-        pids = list(reversed(self._payments_by_invoice.get(invoice_id, [])))[:max(1, int(limit))]
-        out: list[NpPayment] = []
-        for pid in pids:
-            pay = dict(self._payments[pid])
-            out.append(
-                NpPayment(
-                    payment_id=pay["payment_id"],
-                    invoice_id=invoice_id,
-                    payment_status=pay.get("payment_status"),
-                    status=pay.get("payment_status"),
-                    price_amount=pay.get("price_amount"),
-                    price_currency=pay.get("price_currency"),
-                    pay_amount=pay.get("pay_amount"),
-                    pay_currency=pay.get("pay_currency"),
-                    actually_paid=pay.get("actually_paid"),
-                    outcome_amount=pay.get("outcome_amount"),
-                    outcome_currency=pay.get("outcome_currency"),
-                    order_id=pay.get("order_id"),
-                    raw={"mock": True},
-                )
-            )
-        return out
 
     async def get_payment(self, payment_id: str) -> NpPayment:
         pay = self._payments.get(payment_id)

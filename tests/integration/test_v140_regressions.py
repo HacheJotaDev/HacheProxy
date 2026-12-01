@@ -691,17 +691,12 @@ async def test_cliente_np_solo_usa_endpoints_de_lectura_y_factura():
         ("GET", "/currencies"),
         ("GET", "/merchant/coins"),
         ("GET", "/min-amount"),
-        ("GET", "/payment/"),   # v1.6.0: listado por invoiceId (descubrir sin IPN)
         ("POST", "/invoice"),
         ("POST", "/payment"),
-        # v1.6.6 (BUG-01): obtención del JWT para GET /payment/ (requerido por
-        # la API oficial; NO muta la cuenta: solo emite un token efímero).
-        ("POST", "/auth"),
-        # v1.6.7: «Create payment by invoice» — endpoint OFICIAL de la
-        # colección Postman (solo x-api-key): crea el pago DE la propia
-        # factura emitida por el bot y devuelve su payment_id. NO muta la
-        # cuenta ni toca ajustes/payouts (prohibidos más abajo).
-        ("POST", "/invoice-payment"),
+        # v1.6.8 (modelo BotUlp): SOLO endpoints con x-api-key. El listado
+        # GET /payment/ (exige JWT del panel), POST /auth y POST
+        # /invoice-payment (exige fijar moneda) FUERON ELIMINADOS del cliente:
+        # ni el código ni las credenciales existen.
     }
     for method, path in calls:
         assert (method, path) in allowed, f"endpoint no autorizado: {method} {path}"

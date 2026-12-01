@@ -5,8 +5,8 @@ Contexto (documentación oficial de NOWPayments + HProxy, solo lectura):
 - POST /v1/invoice: `pay_currency` e `ipn_callback_url` son OPCIONALES; la
   respuesta trae `invoice_url` (enlace individual). La criptomoneda se elige
   en la PÁGINA de la factura, no dentro de Telegram (v1.6.0).
-- GET /v1/payment/?invoiceId={id} (parámetro oficial): descubre el pago de
-  una factura SIN IPN → verificación por consulta sin dominio público.
+- v1.6.8: el listado GET /v1/payment/?invoiceId= (exige JWT del panel) NO se
+  usa; el pago se descubre por el IPN firmado y la minería de eventos.
 - GET /v1/invoice/{id} sigue sin existir (v1.2.0, 404 verificado).
 - La spec oficial de HProxy (hproxy.com/api/v1/openapi.json) define botShelf
   (productos fuera del estante del bot), price_changed (409, nada cobrado),
@@ -19,7 +19,7 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import func, select
 
-from app.db.models import Order, Payment, Product
+from app.db.models import Order, Payment, Product, WebhookEvent
 from app.integrations.hproxy.mock import MockHProxyClient
 from app.integrations.hproxy.schemas import HProxyError
 from app.services.orders import OrderError
@@ -53,10 +53,12 @@ async def _enable_currencies(env, currencies=("btc", "eth")):
 async def test_sin_dominio_factura_alojada_y_descubrimiento(env, monkeypatch):
     """v1.6.0: sin PUBLIC_BASE_URL la factura es ALOJADA igualmente, con su
     enlace individual («💳 Pagar ahora») y SIN direcciones de wallet ni
-    instrucciones de transferencia dentro de Telegram; el pago se descubre
-    por consulta (GET /payment/?invoiceId=…) al pulsar «Ya pagué»."""
+    instrucciones de transferencia dentro de Telegram. v1.6.8: el pago se
+    descubre por el IPN firmado ya recibido (minería de webhook_events) y se
+    verifica por consulta (GET /payment/{id}, solo API key) al pulsar
+    «Ya pagué» — sin credenciales del panel."""
     await seed_catalog(env)
-    env.settings.public_base_url = ""  # sin dominio público: sin IPN
+    env.settings.public_base_url = ""  # sin dominio público: sin callback por factura
     # La página alojada real: el pago NO existe hasta elegir la criptomoneda
     env.np.defer_invoice_payment = True
 
@@ -89,11 +91,25 @@ async def test_sin_dominio_factura_alojada_y_descubrimiento(env, monkeypatch):
     async with env.sm() as session:
         assert (await session.get(Order, order_id)).status == "awaiting_payment"
 
-    # El cliente elige la criptomoneda EN LA PÁGINA y paga (sin IPN):
+    # El cliente elige la criptomoneda EN LA PÁGINA y paga. El callback IPN
+    # (configurado a nivel de panel) llega y queda registrado con firma
+    # válida; la verificación inmediata falla (bot sin dominio en ese instante)
+    # pero el evento queda en webhook_events para la minería.
     pid = env.np.choose_currency_on_page(invoice_id, "btc")
     env.np.settle_payment(pid, "finished")
+    async with env.sm() as session:
+        order = await session.get(Order, order_id)
+        session.add(WebhookEvent(
+            source="nowpayments", event_type="finished",
+            external_id=invoice_id, dedup_key=f"panel-{invoice_id}",
+            signature_valid=True, status="ignored", error="unknown_payment",
+            payload={"invoice_id": invoice_id, "payment_id": pid,
+                     "payment_status": "finished", "pay_currency": "btc",
+                     "order_id": order.number},
+        ))
+        await session.commit()
 
-    # «Ya pagué» descubre el pago por invoiceId y verifica con la API oficial
+    # «Ya pagué» MINA el evento, descubre el payment_id y verifica con la API oficial
     await client.press("Actualizar estado")
     async with env.sm() as session:
         order = await session.get(Order, order_id)
@@ -104,10 +120,11 @@ async def test_sin_dominio_factura_alojada_y_descubrimiento(env, monkeypatch):
         assert payment.pay_currency == "btc"
 
 
-async def test_conciliador_descubre_pago_por_invoice_id(env):
-    """v1.6.0: sin dominio ni IPN, el conciliador periódico DESCUBRE el pago de
-    una factura alojada por consulta (GET /payment/?invoiceId=…): un reinicio
-    no pierde la entrega aunque el cliente nunca pulse «Ya pagué»."""
+async def test_conciliador_descubre_pago_por_ipn_recibido(env):
+    """v1.6.0: sin dominio ni IPN por factura, un reinicio no pierde la entrega:
+    el conciliador MINA los webhook_events firmados ya recibidos (callback a
+    nivel de panel), verifica por GET /payment/{id} y concilia aunque el
+    cliente nunca pulse «Ya pagué» (v1.6.8, sin credenciales del panel)."""
     from app.services.scheduler import Reconciler
 
     await seed_catalog(env)
@@ -126,9 +143,21 @@ async def test_conciliador_descubre_pago_por_invoice_id(env):
         order_id = order.id
 
     # El cliente elige la criptomoneda en la página y paga mientras el bot
-    # está caído; al arrancar, el conciliador lo descubre y concilia.
+    # está caído; el callback IPN queda registrado con firma válida; al
+    # arrancar, el conciliador lo mina y concilia.
     pid = env.np.choose_currency_on_page(payment.invoice_id, "usdtbsc")
     env.np.settle_payment(pid, "finished")
+    async with env.sm() as session:
+        order = await session.get(Order, order_id)
+        session.add(WebhookEvent(
+            source="nowpayments", event_type="finished",
+            external_id=payment.invoice_id, dedup_key=f"panel-{payment.invoice_id}",
+            signature_valid=True, status="ignored", error="unknown_payment",
+            payload={"invoice_id": payment.invoice_id, "payment_id": pid,
+                     "payment_status": "finished", "pay_currency": "usdtbsc",
+                     "order_id": order.number},
+        ))
+        await session.commit()
     report = await Reconciler(env.container).tick()
     assert report["payments"]["discovered"] >= 1
     assert report["payments"]["paid"] >= 1
@@ -307,6 +336,17 @@ async def test_sin_monedas_configuradas_la_compra_funciona(env, monkeypatch):
         assert payment.invoice_id
         pid = env.np.choose_currency_on_page(payment.invoice_id, "btc")
         env.np.settle_payment(pid, "finished")
+        # Callback IPN (nivel panel) ya recibido y registrado con firma válida.
+        order = await session.get(Order, payment.order_id)
+        session.add(WebhookEvent(
+            source="nowpayments", event_type="finished",
+            external_id=payment.invoice_id, dedup_key=f"panel-{payment.invoice_id}",
+            signature_valid=True, status="ignored", error="unknown_payment",
+            payload={"invoice_id": payment.invoice_id, "payment_id": pid,
+                     "payment_status": "finished", "pay_currency": "btc",
+                     "order_id": order.number},
+        ))
+        await session.commit()
 
     await client.press("Ya pagué")
     async with env.sm() as session:

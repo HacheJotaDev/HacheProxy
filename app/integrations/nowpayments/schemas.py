@@ -85,8 +85,9 @@ class NpAuthError(NpError):
     Cubre los dos casos que antes se presentaban como un NpError genérico:
     - HTTP 401/403 del endpoint (p. ej. GET /v1/payment/ sin Bearer JWT: la
       API real responde «Authorization header is empty»).
-    - Credenciales ausentes EN EL PROYECTO (sin NOWPAYMENTS_AUTH_EMAIL/
-      NOWPAYMENTS_AUTH_PASSWORD no hay forma de obtener el JWT).
+    - v1.6.8: la tienda ya NO usa endpoints que exijan JWT (ni guarda
+      credenciales del panel); la clase conserva su papel para 401/403 de
+      cualquier endpoint protegido (GET /v1/payment/{id}, /merchant/coins).
     La distinción importa (BUG-03): un rechazo de autenticación NO es
     «ausencia de actividad de pago»; el cliente debe ver una advertencia de
     verificación fallida, nunca «todavía no consta actividad de pago».
