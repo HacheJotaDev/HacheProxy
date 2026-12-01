@@ -2,6 +2,89 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.6.9] — 2026-12-01
+
+**Notificaciones NOWPayments automáticas con el mecanismo exacto de BotUlp**:
+detección automática de la IP pública del VPS y callback IPN individual por
+factura, sin depender del webhook global de la cuenta ni de un dominio
+configurado. Adaptado a Docker Compose + FastAPI. El flujo de facturas v1.6.5
+queda intacto (enlace alojado + libre elección de criptomoneda) y las
+credenciales obligatorias siguen siendo SOLO **API Key + IPN Secret**.
+
+### Añadido (modelo BotUlp, adaptado)
+- **Detección automática de IP pública** (`app/config.py`): si `PUBLIC_BASE_URL`
+  está vacía, al arrancar se consulta ipify → ifconfig.me → ipinfo.io →
+  checkip.amazonaws.com → icanhazip (con socket UDP hacia 8.8.8.8 como
+  reserva); el resultado se cachea y fija en `AUTO_PUBLIC_IP`. Equivalente a
+  config.py:98-199 de BotUlp.
+- **Callback IPN individual por factura** (`app/services/payments.py`): la
+  factura alojada (POST /v1/invoice) nace SIEMPRE con su `ipn_callback_url`
+  cuando hay URL resuelta — dominio (`PUBLIC_BASE_URL`, vía Nginx existente) o
+  `http://IP_PUBLICA:API_PORT/webhook/nowpayments[/token]` detectado
+  automáticamente. Equivalente a nowpayments.py:345-365 de BotUlp: sin
+  dependencia del webhook global del panel.
+- **Reintento sin callback si NOWPayments rechaza la URL IPN** (400/422
+  mencionando ipn/callback): la factura NO se pierde; se reintenta sin callback
+  y el pago queda detectable por conciliación o recuperación manual
+  (auditoría `payment.ipn_callback_rejected`), patrón idéntico al de BotUlp.
+- **Arranque con resolución y log del callback** (`app/main.py`):
+  `resolve_ipn_callback_at_startup()` detecta la IP FUERA del event loop y
+  anuncia la URL final ANTES de la primera factura; el servidor IPN (FastAPI)
+  y el conciliador siguen arrancando automáticamente, como en bot.py:303-316
+  de BotUlp.
+- **Docker Compose configurable** (`docker-compose.yml`, `.env.example`):
+  nuevo `API_PUBLISH_BIND` (defecto `127.0.0.1`, seguro). Con
+  `API_PUBLISH_BIND=0.0.0.0` el puerto de la API queda publicado a Internet
+  para el callback directo http://IP:PUERTO. La ruta IPN conserva sus tres
+  barreras: token en la ruta, firma HMAC-SHA512 y deduplicación; `/health` es
+  de solo lectura.
+- **Validación de configuración ampliada** (`validate_runtime`): aviso cuando
+  el callback directo no puede llegar (puerto publicado solo en 127.0.0.1),
+  aviso si falta IPN Secret, y recomendación del token de ruta también con
+  callback auto-detectado.
+- **IP fijable a mano**: `AUTO_PUBLIC_IP` para VPS con NAT 1:1 donde la
+  detección devolvería la IP equivocada.
+
+### Verificado contra la documentación oficial (restricciones REALES del callback)
+- **HTTPS NO es requisito del callback IPN** (HelpCenter «IPN and how to
+  setup» + colección oficial de Postman: `ipn_callback_url` «should contain
+  "http" or "https"»). Lo que la documentación SÍ exige:
+  1. URL **pública** («we cannot send callbacks to your localhost»),
+  2. endpoint **sin autorización** en el camino,
+  3. respuesta en **≤3000 ms**,
+  4. firewall sin bloqueo — si aplica, permitir las IPs de NOWPayments:
+     `51.89.194.21` · `51.75.77.69` · `138.201.172.58` · `65.21.158.36`.
+  El aviso de v1.6.8 que presentaba HTTPS como requisito de NOWPayments pasa
+  a RECOMENDACIÓN (cifra el cuerpo; la autenticidad ya la garantiza la firma
+  HMAC). El webhook de TELEGRAM sí exige HTTPS real (Bot API) y sigue
+  validado solo contra `PUBLIC_BASE_URL`.
+- La implementación HTTP con IP pública es ADMITIDA: el servidor FastAPI ya
+  escucha en 0.0.0.0 dentro del contenedor; la única restricción real en esta
+  tienda es el binding del puerto publicado por Docker (127.0.0.1 por
+  defecto, v1.6.8) — con `API_PUBLISH_BIND=0.0.0.0` el callback directo
+  funciona sin Nginx ni dominio.
+
+### Conservado sin cambios (requisito del titular)
+- Factura alojada v1.6.5 EXACTA: NUNCA se envía `pay_currency`; el cliente
+  elige LIBREMENTE cualquier criptomoneda en la página de NOWPayments.
+- Credenciales obligatorias: SOLO `NOWPAYMENTS_API_KEY` + `NOWPAYMENTS_IPN_SECRET`
+  (sin email/contraseña/JWT).
+- Validación de firma IPN (HMAC-SHA512 oficial), asociación invoice_id ↔
+  pedido, deduplicación por hash, verificación con GET /v1/payment/{id} y
+  prevención de operaciones duplicadas (transición atómica is_final).
+- Recuperación manual de pagos antiguos («Adjuntar payment_id NOWPayments»).
+- Conciliador (600 s), minería de `webhook_events` y estados parciales
+  (partially_paid → revisión humana).
+- Configuración Nginx existente (`deploy/nginx.conf`): se reutiliza tal cual
+  cuando hay dominio; documentada la vía directa sin Nginx.
+
+### Corregido
+- **Versionado**: el commit v1.6.8 anunciaba «v1.6.7» al arrancar —
+  `app/__init__.py` no se había actualizado junto con `VERSION` y
+  `pyproject.toml`. Ahora las tres fuentes están sincronizadas y un test
+  (`tests/unit/test_version_consistency.py`) impide que la deriva vuelva a
+  ocurrir (incluye la entrada de CHANGELOG en la comprobación).
+
 ## [1.6.8] — 2026-12-01
 
 **Flujo original v1.6.5 restaurado EXACTO + modelo BotUlp definitivo** (requisito

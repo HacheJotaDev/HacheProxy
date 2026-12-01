@@ -91,7 +91,9 @@ suite automatizada (`tests/conftest.py` inyecta los simuladores; nada más).
 sudo bash scripts/install.sh    # instala Docker si falta, crea .env, genera secretos
 nano .env                       # completa credenciales
 sudo bash scripts/install.sh    # build + up + migraciones
-# HTTPS para webhooks: ver deploy/nginx.conf + certbot
+# HTTPS para webhooks: ver deploy/nginx.conf + certbot (opcional desde v1.6.9:
+#   sin dominio el callback IPN entra directo por http://IP:8000 — requiere
+#   API_PUBLISH_BIND=0.0.0.0 y puerto abierto en el firewall)
 # Backups diarios: cron con scripts/backup.sh
 ```
 
@@ -143,10 +145,20 @@ docker compose run --rm app python scripts/costs_report.py --coins
 1. `.env` (la actualización de código nunca lo toca): `HPROXY_API_MODE=live`,
    `HPROXY_API_KEY`, `NOWPAYMENTS_API_KEY`, `NOWPAYMENTS_IPN_SECRET`
    (+ `NOWPAYMENTS_SANDBOX=false` para cobrar de verdad) y `PUBLIC_BASE_URL`
-   (HTTPS: habilita el callback IPN por el que llega el `payment_id`).
+   (HTTPS vía Nginx: la vía recomendada del callback IPN por la que llega el
+   `payment_id`).
    Desde v1.6.8 (modelo BotUlp) NO hay más credenciales: sin email ni
    contraseña del panel y sin moneda fija — el cliente elige libremente la
-   criptomoneda en la página de NOWPayments. Sin esto, **primero**
+   criptomoneda en la página de NOWPayments.
+   **v1.6.9 — sin dominio también hay callback automático**: si
+   `PUBLIC_BASE_URL` está vacía, la IP pública de la VPS se detecta AL
+   ARRANCAR y cada factura nace con el callback directo
+   `http://IP:8000/webhook/nowpayments[/token]` (el mismo mecanismo de
+   BotUlp). Para que NOWPayments alcance ese puerto: `API_PUBLISH_BIND=0.0.0.0`
+   en `.env` y el puerto abierto en el firewall (ufw). La documentación
+   oficial NO exige HTTPS para el callback (exige URL pública, sin
+   autorización y ≤3000 ms); con dominio, Nginx+certbot sigue siendo lo
+   recomendado. Sin esto, **primero**
    edita `.env` y **después** lanza
    `scripts/update.sh` — al arrancar con simuladores la app se niega a iniciar.
 2. Arranque verificado (automático): el saldo del proveedor se re-verifica y el
@@ -175,15 +187,21 @@ docker compose run --rm app python scripts/costs_report.py --coins
 - Detección (v1.6.8): el payment_id llega por el IPN firmado y se descubre por
   minería de webhook_events; la verificación y la conciliación funcionan con
   solo la API key (GET /v1/payment/{id}).
+- Callback IPN (v1.6.9, modelo BotUlp): por factura (`ipn_callback_url`) con
+  dominio (Nginx) o IP pública detectada al arrancar — sin dependencia del
+  webhook global de la cuenta. Si NOWPayments rechaza la URL IPN (400/422),
+  la factura se reintenta SIN callback y el pago queda en
+  conciliación/recuperación manual (auditoría `payment.ipn_callback_rejected`).
 - La máquina de estados de pagos es MONÓTONA: webhooks duplicados son no-ops y los
   eventos fuera de orden no rebobinan pedidos; `partially_paid` (parcial pendiente) va a
   revisión humana y `finished` (parcial aceptado por el comercio en el panel) concilia
   con auditoría.
 - El importe y estado del pago se **re-verifican contra la API** de NOWPayments antes de aprovisionar (`GET /v1/payment/{id}`; los endpoints del cliente están verificados contra la documentación oficial).
 - **Factura alojada SIEMPRE** (v1.6.0): con o sin dominio, el cliente recibe el enlace de
-  NOWPayments y elige la criptomoneda en su página. Con `PUBLIC_BASE_URL` (HTTPS) el IPN
-  firmado entrega el payment_id al instante; sin dominio, la factura nace sin callback
-  (auditado) y el pago se detecta por minería de eventos ya recibidos o recuperación manual.
+  NOWPayments y elige la criptomoneda en su página. Con `PUBLIC_BASE_URL` (HTTPS) o con la
+  IP pública detectada automáticamente (v1.6.9, callback directo http://IP:PUERTO) el IPN
+  firmado entrega el payment_id al instante; sin dominio ni IP, la factura nace sin callback
+  (auditada) y el pago se detecta por minería de eventos ya recibidos o recuperación manual.
 - Pagos parciales → revisión humana; nunca se entregan productos por pagos incompletos.
 - Aprovisionamiento con `Idempotency-Key` estable: reintentos nunca cobran dos veces.
 - Deriva de precio: si el costo vigente supera la tolerancia, el pedido se detiene y pasa a revisión.

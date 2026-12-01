@@ -41,7 +41,16 @@ services:
       db:
         condition: service_healthy
     ports:
-      - "127.0.0.1:8000:8000"   # solo localhost: publicar vía Nginx/Caddy con HTTPS
+      # v1.6.9 (modelo BotUlp): binding configurable vía .env.
+      # - "127.0.0.1:8000:8000" (defecto): solo localhost — callback IPN vía
+      #   Nginx+dominio (PUBLIC_BASE_URL) con HTTPS.
+      # - "0.0.0.0:8000:8000" (API_PUBLISH_BIND=0.0.0.0): expone el puerto a
+      #   Internet para el callback DIRECTO http://IP_PUBLICA:8000 que
+      #   NOWPayments necesita cuando no hay dominio. La ruta IPN queda
+      #   protegida por firma HMAC-SHA512 + token en la ruta; /health es solo
+      #   lectura. Verifica el firewall (ufw) y, si aplica, permite las IPs
+      #   de NOWPayments: 51.89.194.21 · 51.75.77.69 · 138.201.172.58 · 65.21.158.36
+      - "${API_PUBLISH_BIND:-127.0.0.1}:${API_PORT:-8000}:${API_PORT:-8000}"
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "5" }

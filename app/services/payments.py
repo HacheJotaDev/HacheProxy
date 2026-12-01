@@ -37,6 +37,17 @@ from app.services.settings_service import SettingsService
 
 logger = get_logger(__name__)
 
+# v1.6.9 (modelo BotUlp, nowpayments.py:357-363): NOWPayments puede rechazar
+# explícitamente la ipn_callback_url de la factura (HTTP 400/422 mencionando
+# «ipn»/«callback»). En ese caso la factura NO se pierde: se reintenta SIN
+# callback y el pago queda detectable por conciliación o recuperación manual.
+_IPN_REJECTION_WORDS = ("ipn", "callback")
+
+
+def _looks_like_ipn_rejection(message: str) -> bool:
+    lowered = (message or "").lower()
+    return any(word in lowered for word in _IPN_REJECTION_WORDS)
+
 PAY_OK_STATUSES = ("finished", "confirmed", "sending")
 PAY_BAD_STATUSES = ("failed", "expired")
 PAYMENT_REFUND = "refunded"
@@ -442,15 +453,20 @@ class PaymentService:
           criptomoneda en la página («💳 Pagar ahora» intacto). No se fija
           ninguna moneda y NO se pre-crea ningún pago (POST /v1/invoice-payment
           exige fijar `pay_currency`: incompatible con la elección libre).
-        - `ipn_callback_url` se envía cuando hay PUBLIC_BASE_URL (requisito
-          oficial de los webhooks: HTTPS público). Es la vía por la que llega
-          el `payment_id` del pago que la página crea al elegir moneda — el
-          ÚNICO descubrimiento automático sin credenciales del panel (el
-          listado GET /v1/payment/?invoiceId= exige JWT: no se usa). Sin
-          PUBLIC_BASE_URL la factura se registra SIN IPN con auditoría
-          `payment.invoice_without_ipn`: el pago solo será detectable por la
-          minería de eventos ya recibidos o la recuperación manual con el
-          payment_id del panel.
+        - `ipn_callback_url` SIEMPRE se envía cuando hay URL resuelta (v1.6.9,
+          modelo BotUlp): PUBLIC_BASE_URL (dominio+Nginx) o, en su defecto, la
+          IP pública detectada al arrancar → http://IP:PUERTO/webhook/….
+          Es la vía por la que llega el `payment_id` del pago que la página
+          crea al elegir moneda — el ÚNICO descubrimiento automático sin
+          credenciales del panel (el listado GET /v1/payment/?invoiceId=
+          exige JWT: no se usa). Sin dominio NI IP la factura se registra
+          SIN IPN con auditoría `payment.invoice_without_ipn`: el pago solo
+          será detectable por la minería de eventos ya recibidos o la
+          recuperación manual con el payment_id del panel.
+        - v1.6.9: si NOWPayments rechaza explícitamente la URL IPN
+          (400/422 mencionando ipn/callback), se reintenta SIN callback
+          (modelo BotUlp): la factura sigue válida para el cliente y el pago
+          queda en conciliación/recuperación manual.
         """
         # v1.3.1: pre-activación → sin pagos reales. Un pago aceptado sin
         # aprovisionamiento posible obligaría a reembolsar a mano.
@@ -470,39 +486,29 @@ class PaymentService:
 
         ipn_url = self.settings.ipn_callback_url or None
         try:
-            invoice = await self.np.create_invoice(
-                price_amount=price_amount,
-                price_currency="usd",
-                order_id=order.number,
-                order_description=f"HacheProxy — pedido {order.number}",
-                # Opcional según la API: sin dominio público no se envía.
-                ipn_callback_url=ipn_url,
-                success_url=self.settings.public_base_url or None,
-                cancel_url=self.settings.public_base_url or None,
-                # v1.6.8: NUNCA se fija moneda (v1.6.1: solo campos oficiales,
-                # nada de «fixed_rate» — 400 real «fixed_rate is not allowed»).
-            )
+            invoice = await self._create_invoice_once(order, price_amount, ipn_url)
         except NpError as exc:
-            if exc.status_code in (401, 403):
-                # Rechazo de autenticación: casi siempre un desajuste de
-                # entorno (clave de producción contra sandbox o viceversa).
-                # Se relanza como PaymentAuthError para que la capa de bot
-                # pueda diagnosticarlo SIN exponer la clave.
-                raise PaymentAuthError(
-                    f"NOWPayments rechazó la autenticación (HTTP {exc.status_code}) "
-                    f"al crear la factura. Entorno configurado: {self._environment_label()}. "
-                    "Comprueba que la clave API pertenezca a este entorno.",
-                    status_code=exc.status_code,
-                    environment=self._environment_label(),
-                ) from exc
-            if exc.status_code is not None and 400 <= exc.status_code < 500:
-                # v1.6.1: 4xx = SOLICITUD inválida (p. ej. campo no admitido
-                # como «fixed_rate is not allowed»), no «pasarela caída».
-                raise PaymentRequestError(
-                    f"NOWPayments rechazó la solicitud de factura (HTTP {exc.status_code}): {exc}",
-                    status_code=exc.status_code,
-                ) from exc
-            raise PaymentError(f"NOWPayments rechazó la factura: {exc}") from exc
+            # v1.6.9 (modelo BotUlp, nowpayments.py:357-363): rechazo EXPLÍCITO
+            # de la URL IPN (400/422 mencionando ipn/callback) → reintento SIN
+            # callback. La factura no se pierde: el cliente paga igual y el
+            # pago queda detectable por conciliación o recuperación manual.
+            if ipn_url and exc.status_code in (400, 422) and _looks_like_ipn_rejection(str(exc)):
+                logger.warning(
+                    "NOWPayments rechazó la ipn_callback_url (HTTP %s): reintento SIN callback. %s",
+                    exc.status_code, exc,
+                )
+                await audit.log(
+                    self.session, "payment.ipn_callback_rejected",
+                    actor_type="system", entity_type="order", entity_id=order.id,
+                    data={"invoice_error": str(exc)[:200], "retry_without_callback": True},
+                )
+                await self.session.flush()
+                try:
+                    invoice = await self._create_invoice_once(order, price_amount, None)
+                except NpError as retry_exc:
+                    self._raise_invoice_error(retry_exc)
+            else:
+                self._raise_invoice_error(exc)
 
         payment = Payment(
             order_id=order.id,
@@ -516,22 +522,24 @@ class PaymentService:
             expires_at=datetime.now(timezone.utc) + timedelta(hours=self.settings.payment_expiry_hours),
             raw_payload={"mode": "invoice", "create_response": invoice.raw},
         )
-        # v1.6.8: sin PUBLIC_BASE_URL la factura nace SIN callback IPN. NO es
-        # un fallo de la compra (la página sigue válida y el cliente paga),
-        # pero el payment_id NO podrá llegar automáticamente: queda auditado
-        # para el diagnóstico «¿por qué no llegan las notificaciones?».
+        # v1.6.9: factura sin callback IPN (sin dominio NI IP detectable, o
+        # callback rechazado por NOWPayments). NO es un fallo de la compra (la
+        # página sigue válida y el cliente paga), pero el payment_id NO podrá
+        # llegar automáticamente: queda auditado para el diagnóstico «¿por qué
+        # no llegan las notificaciones?».
         if not ipn_url:
             logger.warning(
-                "Factura %s sin ipn_callback_url (PUBLIC_BASE_URL vacío): el payment_id "
-                "solo podrá adjuntarse por IPN configurado en el panel de NOWPayments, "
-                "minería de eventos ya recibidos o recuperación manual del admin.",
+                "Factura %s sin ipn_callback_url (sin PUBLIC_BASE_URL ni IP pública "
+                "detectable): el payment_id solo podrá adjuntarse por IPN configurado en "
+                "el panel de NOWPayments, minería de eventos ya recibidos o recuperación "
+                "manual del admin.",
                 invoice.invoice_id,
             )
             await audit.log(
                 self.session, "payment.invoice_without_ipn",
                 actor_type="system", entity_type="order", entity_id=order.id,
                 data={"invoice_id": invoice.invoice_id,
-                      "reason": "sin PUBLIC_BASE_URL (configuración local)"},
+                      "reason": "sin PUBLIC_BASE_URL ni IP pública detectable"},
             )
         self.session.add(payment)
         await self.session.flush()
@@ -544,6 +552,48 @@ class PaymentService:
             },
         )
         return payment
+
+    async def _create_invoice_once(self, order: Order, price_amount: float, ipn_url: str | None):
+        """v1.6.9: UN intento de POST /v1/invoice con los parámetros EXACTOS del
+        flujo original v1.6.5. `ipn_callback_url` solo cuando hay URL resuelta;
+        NUNCA se fija `pay_currency` (la moneda la elige el cliente en la
+        página alojada de NOWPayments).
+        """
+        return await self.np.create_invoice(
+            price_amount=price_amount,
+            price_currency="usd",
+            order_id=order.number,
+            order_description=f"HacheProxy — pedido {order.number}",
+            ipn_callback_url=ipn_url,
+            success_url=self.settings.public_base_url or None,
+            cancel_url=self.settings.public_base_url or None,
+            # v1.6.1: solo campos oficiales, nada de «fixed_rate» (400 real
+            # «fixed_rate is not allowed»); v1.6.8: NUNCA se fija moneda.
+        )
+
+    def _raise_invoice_error(self, exc: NpError) -> None:
+        """v1.6.9: mapeo de errores de creación de factura (extraído del bloque
+        try/except original; mismo comportamiento que v1.6.8)."""
+        if exc.status_code in (401, 403):
+            # Rechazo de autenticación: casi siempre un desajuste de
+            # entorno (clave de producción contra sandbox o viceversa).
+            # Se relanza como PaymentAuthError para que la capa de bot
+            # pueda diagnosticarlo SIN exponer la clave.
+            raise PaymentAuthError(
+                f"NOWPayments rechazó la autenticación (HTTP {exc.status_code}) "
+                f"al crear la factura. Entorno configurado: {self._environment_label()}. "
+                "Comprueba que la clave API pertenezca a este entorno.",
+                status_code=exc.status_code,
+                environment=self._environment_label(),
+            ) from exc
+        if exc.status_code is not None and 400 <= exc.status_code < 500:
+            # v1.6.1: 4xx = SOLICITUD inválida (p. ej. campo no admitido
+            # como «fixed_rate is not allowed»), no «pasarela caída».
+            raise PaymentRequestError(
+                f"NOWPayments rechazó la solicitud de factura (HTTP {exc.status_code}): {exc}",
+                status_code=exc.status_code,
+            ) from exc
+        raise PaymentError(f"NOWPayments rechazó la factura: {exc}") from exc
 
     # ---------------------------------------------------------------- webhook IPN
 

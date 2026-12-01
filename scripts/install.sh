@@ -350,10 +350,10 @@ if [ "${CONFIGURE:-0}" -eq 1 ]; then
             log "PUBLIC_BASE_URL tomado de config.local."
         else
             warn "PUBLIC_BASE_URL de config.local no válido para APP_ENV=$APP_ENV; se pregunta."
-            PUBLIC_BASE_URL="$(prompt_visible "PUBLIC_BASE_URL (https://tu-dominio.com; Enter si aún no tienes dominio → IPN por conciliación)" no "$_url_validator" "URL inválida (https:// obligatorio en producción).")"
+            PUBLIC_BASE_URL="$(prompt_visible "PUBLIC_BASE_URL (https://tu-dominio.com; Enter si aún no tienes dominio → IPN directo con la IP pública detectada (v1.6.9))" no "$_url_validator" "URL inválida (https:// obligatorio en producción).")"
         fi
     else
-        PUBLIC_BASE_URL="$(prompt_visible "PUBLIC_BASE_URL (https://tu-dominio.com; Enter si aún no tienes dominio → IPN por conciliación)" no "$_url_validator" "URL inválida (https:// obligatorio en producción).")"
+        PUBLIC_BASE_URL="$(prompt_visible "PUBLIC_BASE_URL (https://tu-dominio.com; Enter si aún no tienes dominio → IPN directo con la IP pública detectada (v1.6.9))" no "$_url_validator" "URL inválida (https:// obligatorio en producción).")"
     fi
     use_local_or_prompt SUPPORT_USERNAME "$LOCAL_SUPPORT_USERNAME" "" "SUPPORT_USERNAME" \
         "Usuario de Telegram de soporte (sin @; opcional)" "" "" "no"

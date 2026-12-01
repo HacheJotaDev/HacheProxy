@@ -7,11 +7,102 @@ Reglas:
 
 from __future__ import annotations
 
+import socket
+import urllib.request
 from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# ═════════════════════════════════════════════════════════════
+#  v1.6.9 — AUTO-DETECCIÓN DE LA IP PÚBLICA DEL VPS (modelo BotUlp)
+# ═════════════════════════════════════════════════════════════
+#  Si PUBLIC_BASE_URL está vacía, la URL de callback IPN se construye con la
+#  IP pública detectada al arrancar + el puerto de la API. Ideal cuando la
+#  VPS cambia o no tiene dominio: la factura alojada de NOWPayments SIEMPRE
+#  nace con su ipn_callback_url individual (sin depender del webhook global
+#  de la cuenta, configuración idéntica a la del proyecto BotUlp).
+#  Documentación oficial NOWPayments (HelpCenter «IPN and how to setup»):
+#  el callback NO exige HTTPS — exige una URL PÚBLICA (no localhost), sin
+#  autorización en el camino, respuesta ≤3000 ms y, si hay firewall
+#  (p. ej. Cloudflare), permitir las IPs de NOWPayments:
+#  51.89.194.21 · 51.75.77.69 · 138.201.172.58 · 65.21.158.36.
+# ═════════════════════════════════════════════════════════════
+
+_PUBLIC_IP_CACHE: str = ""
+
+# Servicios externos que devuelven la IP tal como la ve Internet (la buena
+# para webhooks). Orden de intentos; el primero que responda gana.
+_PUBLIC_IP_SERVICES = (
+    "https://api.ipify.org?format=text",
+    "https://ifconfig.me/ip",
+    "https://ipinfo.io/ip",
+    "https://checkip.amazonaws.com",
+    "https://icanhazip.com",
+)
+
+
+def _is_valid_ipv4(ip: str) -> bool:
+    """Validación básica de una IPv4 pública (rechaza HTML/errores)."""
+    if not ip or ip.startswith("<") or ip.startswith("{"):
+        return False
+    parts = ip.split(".")
+    if len(parts) != 4:
+        return False
+    try:
+        return all(0 <= int(p) <= 255 for p in parts)
+    except ValueError:
+        return False
+
+
+def _detect_public_ip(timeout: float = 3.0) -> str:
+    """Detecta la IP pública del VPS (modelo BotUlp).
+
+    Orden de intentos:
+    1. Servicios externos (ipify, ifconfig.me, ipinfo.io, amazonaws,
+       icanhazip): devuelven la IP tal como la ve Internet.
+    2. Socket UDP hacia 8.8.8.8: IP de salida local (en la mayoría de las
+       VPS coincide con la pública).
+
+    El resultado se cachea en _PUBLIC_IP_CACHE para no repetir consultas.
+    Síncrono a propósito: se llama UNA vez al arrancar (via asyncio.to_thread
+    desde app.main), nunca en el camino caliente de la API.
+    """
+    global _PUBLIC_IP_CACHE
+    if _PUBLIC_IP_CACHE:
+        return _PUBLIC_IP_CACHE
+
+    for url in _PUBLIC_IP_SERVICES:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "curl/8.0"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                ip = resp.read().decode("utf-8", errors="ignore").strip()
+                if _is_valid_ipv4(ip):
+                    _PUBLIC_IP_CACHE = ip
+                    return ip
+        except Exception:  # noqa: BLE001 — un servicio caído no debe abortar el arranque
+            continue
+
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(timeout)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        if _is_valid_ipv4(ip):
+            _PUBLIC_IP_CACHE = ip
+            return ip
+    except Exception:  # noqa: BLE001
+        pass
+
+    return ""
+
+
+def reset_public_ip_cache() -> None:
+    """Limpia la caché (solo para pruebas)."""
+    global _PUBLIC_IP_CACHE
+    _PUBLIC_IP_CACHE = ""
 
 
 class Settings(BaseSettings):
@@ -37,6 +128,16 @@ class Settings(BaseSettings):
     api_host: str = "0.0.0.0"
     api_port: int = 8000
     public_base_url: str = ""
+    # v1.6.9 (modelo BotUlp): IP pública detectada AL ARRANCAR cuando
+    # PUBLIC_BASE_URL está vacía (la fija app.main con la detección de más
+    # arriba). También puede fijarse a mano en .env para una VPS con NAT
+    # (puerto 1:1) donde la detección devolvería la IP equivocada.
+    auto_public_ip: str = ""
+    # v1.6.9: binding con el que docker-compose publica el puerto de la API
+    # (interpolación ${API_PUBLISH_BIND:-127.0.0.1}). Sirve SOLO para el
+    # diagnóstico: con callback directo http://IP:puerto y binding 127.0.0.1,
+    # los callbacks de NOWPayments no pueden llegar (aviso en validate_runtime).
+    api_publish_bind: str = "127.0.0.1"
 
     # --- Base de datos ---
     database_url: str = "sqlite+aiosqlite:///./hj_proxy_store_dev.db"
@@ -111,20 +212,46 @@ class Settings(BaseSettings):
         return "sandbox" if self.nowpayments_sandbox else "producción"
 
     @property
-    def ipn_callback_url(self) -> str | None:
-        """URL de IPN de NOWPayments: base pública + ruta + token de ruta.
+    def ipn_base_url(self) -> str:
+        """v1.6.9 (modelo BotUlp): base de la URL de callback IPN.
 
-        La firma HMAC sigue siendo la primera barrera; el token aleatorio en la
-        ruta evita escaneos de bots genéricos contra el endpoint.
+        Prioridad:
+        1. PUBLIC_BASE_URL (dominio propio, idealmente HTTPS vía Nginx+certbot:
+           reutiliza deploy/nginx.conf tal cual).
+        2. IP pública detectada al arrancar + puerto de la API →
+           http://IP:PUERTO (callback DIRECTO, sin Nginx). La documentación
+           oficial de NOWPayments NO exige HTTPS para el callback: exige URL
+           pública, sin autorización y respuesta ≤3000 ms (verificado en el
+           HelpCenter «IPN and how to setup», v1.6.9).
+        Vacío si no hay dominio ni IP detectable: la factura nace sin callback
+        (mismo comportamiento de reserva que v1.6.8).
         """
-        if not self.public_base_url:
+        if self.public_base_url:
+            return self.public_base_url.rstrip("/")
+        if self.auto_public_ip:
+            return f"http://{self.auto_public_ip}:{self.api_port}"
+        return ""
+
+    @property
+    def ipn_callback_url(self) -> str | None:
+        """URL de IPN de NOWPayments: base + ruta + token de ruta.
+
+        v1.6.9: la base puede ser el dominio (PUBLIC_BASE_URL) o la IP pública
+        detectada automáticamente (modelo BotUlp). La firma HMAC sigue siendo
+        la primera barrera; el token aleatorio en la ruta evita escaneos de
+        bots genéricos contra el endpoint.
+        """
+        base = self.ipn_base_url
+        if not base:
             return None
-        base = self.public_base_url.rstrip("/")
         token_part = f"/{self.nowpayments_ipn_path_token}" if self.nowpayments_ipn_path_token else ""
         return f"{base}{self.nowpayments_ipn_path}{token_part}"
 
     @property
     def telegram_webhook_url(self) -> str | None:
+        # Sin cambios en v1.6.9: el webhook de TELEGRAM sí exige HTTPS
+        # (requisito real de la Bot API), así que SOLO usa PUBLIC_BASE_URL —
+        # la IP detectada nunca se usa aquí.
         if not self.public_base_url:
             return None
         return f"{self.public_base_url.rstrip('/')}{self.bot_webhook_path}"
@@ -145,16 +272,18 @@ class Settings(BaseSettings):
                 f"NOWPayments apunta al entorno «{self.nowpayments_environment}» "
                 f"({self.nowpayments_base_url}): la clave API debe haberse generado en ese "
                 "mismo entorno, o la pasarela responderá 403 «Invalid api key».")
-            # v1.6.8: la ÚNICA vía de descubrimiento automático del payment_id
-            # es el IPN firmado (el listado oficial por factura exige JWT del
-            # panel y esta tienda no almacena esas credenciales). Sin
-            # PUBLIC_BASE_URL no hay callback: se avisa con diagnóstico claro.
-            if not self.public_base_url:
+            # v1.6.9 (modelo BotUlp): el callback IPN YA NO depende de un
+            # dominio configurado — con PUBLIC_BASE_URL vacío se detecta la IP
+            # pública al arrancar y la factura nace con
+            # http://IP:PUERTO/webhook/nowpayments[/token]. Solo si TAMBIÉN
+            # falla la detección la factura se registra sin callback.
+            if not self.ipn_callback_url:
                 problems.append(
-                    "PUBLIC_BASE_URL vacío: las facturas se registran SIN callback IPN y el "
-                    "payment_id NO podrá llegar automáticamente (el listado oficial por "
-                    "factura exige credenciales del panel que esta tienda no almacena). "
-                    "Configura PUBLIC_BASE_URL (HTTPS) para recibir las notificaciones."
+                    "PUBLIC_BASE_URL vacío y sin IP pública detectable: las facturas se "
+                    "registran SIN callback IPN y el payment_id NO podrá llegar "
+                    "automáticamente (queda la recuperación manual del admin con el "
+                    "payment_id del panel). Revisa la salida a Internet de la VPS o fija "
+                    "AUTO_PUBLIC_IP/PUBLIC_BASE_URL a mano."
                 )
             elif not self.nowpayments_ipn_secret:
                 problems.append(
@@ -162,15 +291,34 @@ class Settings(BaseSettings):
                     "podría verificarse su firma HMAC-SHA512 y sería rechazado. Configura el "
                     "IPN Secret del panel (misma clave en el panel y en la tienda)."
                 )
-        # v1.2.0: PUBLIC_BASE_URL es OPCIONAL pero es lo que habilita el IPN
-        # (v1.6.8: la única vía automática de payment_id). Ahora mismo el bot
-        # SIEMPRE emite facturas alojadas (POST /v1/invoice); sin dominio
-        # público la factura nace sin callback y el pago solo se detecta por
-        # minería de eventos ya recibidos o recuperación manual.
+            elif self.public_base_url and not self.nowpayments_ipn_path_token:
+                problems.append(
+                    "Callback IPN configurado sin NOWPAYMENTS_IPN_PATH_TOKEN: se "
+                    "recomienda el token aleatorio en la ruta del IPN."
+                )
+            # v1.6.9: con callback DIRECTO (IP detectada), el puerto de la API
+            # debe ser alcanzable desde Internet. En Docker Compose el binding
+            # por defecto es 127.0.0.1: los callbacks NO llegarían.
+            if not self.public_base_url and self.auto_public_ip and self.api_publish_bind.strip() in (
+                "127.0.0.1", "localhost",
+            ):
+                problems.append(
+                    f"Callback IPN directo http://{self.auto_public_ip}:{self.api_port} con el "
+                    "puerto de la API publicado SOLO en 127.0.0.1 (docker-compose): NOWPayments "
+                    "no podrá alcanzarlo. Publica el puerto a Internet poniendo "
+                    "API_PUBLISH_BIND=0.0.0.0 en .env (o usa dominio + Nginx con PUBLIC_BASE_URL)."
+                )
+        # v1.6.9: la documentación oficial de NOWPayments NO exige HTTPS para
+        # el callback IPN (exige URL pública, sin autorización, ≤3000 ms). El
+        # aviso pasa a RECOMENDACIÓN (confidencialidad del cuerpo en tránsito;
+        # la autenticidad ya la garantiza la firma HMAC). El webhook de
+        # TELEGRAM sí exige HTTPS real (Bot API), y ese sigue validado por
+        # telegram_webhook_url → solo PUBLIC_BASE_URL.
         if self.public_base_url and not self.public_base_url.startswith("https://"):
             problems.append(
-                "PUBLIC_BASE_URL configurado sin HTTPS: los webhooks IPN de "
-                "NOWPayments exigen HTTPS con certificado válido."
+                "PUBLIC_BASE_URL sin HTTPS: para el IPN de NOWPayments es válido (la firma "
+                "HMAC protege la autenticidad), pero se RECOMIENDA HTTPS vía Nginx+certbot "
+                "(deploy/nginx.conf) para cifrar el cuerpo de las notificaciones."
             )
         if self.hproxy_api_key and self.hproxy_api_mode == "mock":
             problems.append(
@@ -191,9 +339,9 @@ class Settings(BaseSettings):
                 problems.append("Falta NOWPAYMENTS_API_KEY en producción: el arranque se niega (v1.3.0)")
             if not self.nowpayments_sandbox and not self.nowpayments_ipn_secret:
                 problems.append("NOWPayments en producción sin IPN secret: las notificaciones no serán verificables")
-            if self.public_base_url and not self.nowpayments_ipn_path_token:
+            if self.nowpayments_api_key and not self.nowpayments_ipn_path_token and self.ipn_callback_url:
                 problems.append(
-                    "PUBLIC_BASE_URL configurado sin NOWPAYMENTS_IPN_PATH_TOKEN: "
+                    "Callback IPN activo sin NOWPAYMENTS_IPN_PATH_TOKEN: "
                     "se recomienda el token aleatorio en la ruta del IPN."
                 )
         return problems

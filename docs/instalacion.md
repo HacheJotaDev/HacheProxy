@@ -94,7 +94,7 @@ El instalador hace, en orden:
    - `HPROXY_API_KEY` (oculta; Enter para dejar el **simulador** si aún no tienes aprobación de revendedor)
    - `NOWPAYMENTS_API_KEY` e `NOWPAYMENTS_IPN_SECRET` (ocultas; Enter para dejar el **simulador** de facturas)
    - `NOWPAYMENTS_SANDBOX` (por defecto `true`)
-   - `PUBLIC_BASE_URL` (Enter si aún no tienes dominio: la conciliación periódica sustituye al IPN)
+   - `PUBLIC_BASE_URL` (Enter si aún no tienes dominio: desde v1.6.9 la IP pública se detecta al arrancar y el IPN entra directo; la conciliación y la recuperación manual siguen como reserva)
    - `SUPPORT_USERNAME` y `MARKUP_PERCENT` (por defecto 100 → precio = costo × 2)
 4. **Genera automáticamente** (nunca se preguntan ni se muestran): `NOWPAYMENTS_IPN_PATH_TOKEN`, `DATA_ENCRYPTION_KEY` (Fernet), `BOT_WEBHOOK_SECRET`.
 5. **Fuerza `LIVE_ORDERS_ENABLED=false`** (y lo revierte si estuviera en `true`).
@@ -152,6 +152,35 @@ certbot --nginx -d tu-dominio.com                  # HTTPS automático
 
 Luego en `.env`: `APP_ENV=production`, `PUBLIC_BASE_URL=https://tu-dominio.com` y `bash scripts/update.sh` (o `docker compose up -d`).
 La URL del IPN que NOWPayments debe recibir es `PUBLIC_BASE_URL + /webhook/nowpayments + / + NOWPAYMENTS_IPN_PATH_TOKEN`; el bot la envía automáticamente al crear cada factura.
+
+#### Sin dominio: callback IPN directo por IP pública (v1.6.9, modelo BotUlp)
+
+Desde v1.6.9 el IPN ya no exige dominio ni Nginx: si `PUBLIC_BASE_URL` está
+vacía, la IP pública de la VPS se detecta al arrancar (ipify, ifconfig.me,
+ipinfo.io, checkip.amazonaws.com, icanhazip + socket de reserva) y cada factura
+nace con el callback directo `http://IP_PUBLICA:8000/webhook/nowpayments[/token]`.
+Para que NOWPayments alcance ese puerto (la restricción REAL en esta tienda):
+
+```bash
+# .env: publicar el puerto de la API a Internet (por defecto solo localhost)
+API_PUBLISH_BIND=0.0.0.0
+# firewall: permitir el puerto de la API
+ufw allow 8000/tcp
+bash scripts/update.sh
+```
+
+Restricciones REALES verificadas en la documentación oficial de NOWPayments
+(HelpCenter «IPN and how to setup», colección Postman oficial): HTTPS **no** es
+requisito del callback (`ipn_callback_url` admite http o https); lo que exige
+es (1) URL pública — no localhost—, (2) endpoint sin autorización, (3) respuesta
+≤3000 ms y (4) firewall sin bloqueo; si usas Cloudflare, permite sus IPs:
+51.89.194.21 · 51.75.77.69 · 138.201.172.58 · 65.21.158.36. La autenticidad del
+callback la garantiza la firma HMAC-SHA512 (IPN Secret) + el token de ruta;
+HTTPS con dominio sigue siendo lo recomendado (cifra el cuerpo y es obligatorio
+para el webhook de Telegram). Si la VPS está detrás de NAT 1:1, fija la IP a
+mano con `AUTO_PUBLIC_IP`. Si NOWPayments rechazara la URL IPN de una factura
+(HTTP 400/422), la factura se reintenta sin callback y el pago queda detectable
+por conciliación o recuperación manual (auditoría `payment.ipn_callback_rejected`).
 
 ### Paso 6 — Reconfigurar sin reinstalar (opcional)
 

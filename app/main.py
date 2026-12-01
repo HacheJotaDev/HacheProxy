@@ -196,12 +196,61 @@ async def live_startup_verification(container: AppContainer) -> None:
         await session.commit()
 
 
+async def resolve_ipn_callback_at_startup(settings) -> str:
+    """v1.6.9 (modelo BotUlp, bot.py:303-316): garantiza que el servidor IPN y
+    el conciliador arranquen SIEMPRE y que la URL de callback quede resuelta
+    y visible en el log ANTES de crear la primera factura.
+
+    - PUBLIC_BASE_URL configurado → se usa tal cual (dominio + Nginx).
+    - Vacío → detección automática de la IP pública (5 servicios externos +
+      socket UDP de reserva); el resultado queda fijado en
+      settings.auto_public_ip y la callback se construye como
+      http://IP:PUERTO/webhook/nowpayments[/token].
+    - Sin dominio ni IP detectable → "" (facturas sin callback; queda la
+      recuperación manual del admin, igual que v1.6.8).
+
+    Devuelve la URL final (o "") para el log de arranque.
+    """
+    from app.config import _detect_public_ip  # detección única, cacheada
+
+    if settings.public_base_url:
+        url = settings.ipn_callback_url or ""
+        logger.info("IPN callback (PUBLIC_BASE_URL): %s", url or "—")
+        return url
+
+    # Detección de red fuera del event loop (urllib síncrono, una sola vez)
+    ip = await asyncio.to_thread(_detect_public_ip)
+    if ip:
+        settings.auto_public_ip = ip
+        logger.info(
+            "IP pública detectada automáticamente: %s — callback IPN directo "
+            "http://%s:%s%s (modelo BotUlp; HTTPS no es requisito oficial del "
+            "callback: lo son URL pública, sin autorización y ≤3000 ms)",
+            ip, ip, settings.api_port, settings.nowpayments_ipn_path,
+        )
+    else:
+        logger.warning(
+            "Sin PUBLIC_BASE_URL ni IP pública detectable: las facturas nacerán "
+            "SIN callback IPN (queda la recuperación manual del admin)."
+        )
+        return ""
+    url = settings.ipn_callback_url or ""
+    logger.info("IPN callback resuelto al arrancar: %s", url)
+    return url
+
+
 async def main() -> None:
     settings = get_settings()
     setup_logging(settings.log_level)
     logger.info("HacheProxy v%s arrancando (env=%s)", __version__, settings.app_env)
     # v1.3.0: sin simuladores — sin integraciones reales no hay arranque.
     require_live_integrations(settings)
+    # v1.6.9 (modelo BotUlp): resolver la URL de callback IPN ANTES de las
+    # advertencias de configuración, para que el diagnóstico de arranque
+    # (validate_runtime) ya conozca la IP detectada y el binding real del
+    # puerto. El servidor IPN (FastAPI) y el conciliador arrancan siempre,
+    # como en BotUlp.
+    await resolve_ipn_callback_at_startup(settings)
     for problem in settings.validate_runtime():
         logger.warning("Configuración: %s", problem)
 
