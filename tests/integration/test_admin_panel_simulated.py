@@ -187,7 +187,7 @@ async def test_admin_incidencias_pedidos_tickets_y_abuso(env, monkeypatch):
     admin = await make_client(env, monkeypatch, ADMIN_TG)
     await admin.start()
     await admin.send("/admin")
-    await admin.press("Incidencias")
+    await admin.press("Alertas")
 
     # Un pedido en revisión, un ticket y un reporte de abuso
     assert "Pedidos en revisión · 1" in admin.text()
@@ -213,7 +213,7 @@ async def test_admin_incidencias_pedidos_tickets_y_abuso(env, monkeypatch):
     assert admin.answers_with("Reintento")
 
     # Ticket: ver el detalle NO fuerza el modo respuesta (v1.1)
-    await admin.press("Incidencias")
+    await admin.press("Alertas")
     await admin.press("Ticket #")
     assert "Ticket #" in admin.text()
     assert "Envía tu respuesta" not in admin.text()
@@ -225,7 +225,7 @@ async def test_admin_incidencias_pedidos_tickets_y_abuso(env, monkeypatch):
 
     # Abuso: ver y resolver
     await admin.press("Volver al panel")
-    await admin.press("Incidencias")
+    await admin.press("Alertas")
     assert "Reportes de abuso · 1" in admin.text()
     await admin.press("Reporte")
     assert "Reporte de abuso" in admin.text()

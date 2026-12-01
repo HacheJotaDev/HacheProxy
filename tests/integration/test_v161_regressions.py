@@ -192,7 +192,7 @@ async def test_400_en_el_flujo_solicitud_invalida_no_pasarela_caida(env, monkeyp
     for _ in range(4):  # 5 GB
         await client.press("+")
     await client.press("Cotizar")
-    await client.press("Acepto")
+    await client.press("Confirmar pedido")
 
     # Contrato a nivel de servicio: sin «fixed_rate» en la llamada.
     assert pasarela.kwargs is not None

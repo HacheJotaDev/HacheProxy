@@ -1,4 +1,4 @@
-"""Textos del bot (español, HTML de Telegram). Sistema de diseño HacheProxy v1.1.
+"""Textos del bot (español, HTML de Telegram). Sistema de diseño HacheProxy v1.6.
 
 Convenciones visuales (idénticas en Android, iOS y Telegram Desktop):
 - Encabezado de pantalla: "<b>{emoji} {Título}</b>" + línea en blanco.
@@ -7,7 +7,11 @@ Convenciones visuales (idénticas en Android, iOS y Telegram Desktop):
   separan; los pies de marca usan un guion largo simple.
 - Emojis: solo uno por encabezado y en botones de navegación principal.
 - Pie de marca (cursiva) únicamente en pantallas de nivel superior.
-- Los textos de funciones simuladas se identifican SIEMPRE como tales.
+
+v1.6.2 — rediseño limpio: sin pantalla de condiciones (el pedido conserva
+su sello interno de versión), sin pantalla de soporte (solo un botón
+«✉️ Contacto» directo cuando hay contacto configurado) y sin tecnicismos
+(«incidente») en los mensajes del cliente.
 """
 
 from __future__ import annotations
@@ -16,12 +20,11 @@ BRAND = "HacheProxy"
 
 # ------------------------------------------------------------------ arranque
 
-# v1.5.0: bienvenida mínima (dos líneas) — el menú es la interfaz; los
-# detalles del proceso comercial viven en el propio flujo de compra.
+# v1.6.2: bienvenida limpia — marca, propuesta de valor y siguiente paso.
 WELCOME = (
     "<b>🌐 {brand}</b>\n"
-    "<i>Proxies de alto rendimiento con pago en criptomonedas.</i>\n\n"
-    "Elige tu plan, paga en cripto y recibe la entrega aquí mismo."
+    "<i>Proxies premium · pago en criptomonedas.</i>\n\n"
+    "Elige tu plan, paga en cripto y recibe tus proxies aquí mismo."
 ).format(brand=BRAND)
 
 MENU_TITLE = "<b>Menú principal</b>\n\n¿Qué quieres hacer?"
@@ -51,57 +54,12 @@ PROVIDER_UNAVAILABLE = (
     "Inténtalo de nuevo en unos minutos."
 )
 
-# ------------------------------------------------------------------ contenido
+# ------------------------------------------------------------------ contacto
 
-TERMS_TEXT = (
-    "<b>📜 Condiciones de uso</b> — versión {version}\n\n"
-    "<b>1 · Uso legítimo</b>\n"
-    "El servicio se destina exclusivamente a usos legítimos y autorizados "
-    "(análisis de datos públicos, verificación de anuncios, pruebas de aplicaciones).\n\n"
-    "<b>2 · Prohibiciones</b>\n"
-    "Intrusiones o accesos no autorizados, robo o suplantación de credenciales, "
-    "fraude, spam, distribución de malware, evasión de controles de seguridad y "
-    "cualquier actividad ilegal en tu jurisdicción.\n\n"
-    "<b>3 · Responsabilidad</b>\n"
-    "Eres el único responsable del uso que des a los proxies adquiridos. El "
-    "incumplimiento provoca la suspensión de la cuenta sin derecho a reembolso "
-    "de los consumos.\n\n"
-    "<b>4 · Pagos</b>\n"
-    "Los pagos se procesan en criptomonedas vía NOWPayments. Un pedido solo se "
-    "procesa tras la verificación del pago mediante mecanismos oficiales; una "
-    "captura de pantalla no es confirmación válida.\n\n"
-    "<b>5 · Precios y disponibilidad</b>\n"
-    "Precios y disponibilidad provienen del proveedor y pueden variar; la "
-    "cotización de tu pedido queda fijada al aceptar estas condiciones.\n\n"
-    "<b>6 · Reembolsos</b>\n"
-    "Las solicitudes por errores de aprovisionamiento imputables a la tienda se "
-    "tramitan por soporte. No hay reembolso por GB consumido.\n\n"
-    "<b>7 · Reporte de abuso</b>\n"
-    "Canal disponible a través de soporte. Los casos sospechosos pasan a revisión."
-)
-
-# ------------------------------------------------------------------ soporte
-
-# v1.5.0: soporte directo por Telegram, SIN flujo interno de tickets (los
-# tickets históricos se conservan en la base de datos; el panel de
-# administración sigue mostrándolos). Un único canal: el contacto oficial.
-SUPPORT_MENU = (
-    "<b>📞 Soporte</b>\n\n"
-    "¿Necesitas ayuda con un pedido o quieres hacer una reclamación?\n\n"
-    "Escríbenos directamente y te responderemos lo antes posible:"
-)
-
-# CONTACTO no configurado (SUPPORT_USERNAME vacío): aviso honesto, sin datos
-# ficticios; el administrador recibe la alerta para configurarlo.
-SUPPORT_UNCONFIGURED = (
-    "<b>📞 Soporte</b>\n\n"
-    "El contacto directo de soporte todavía no está configurado. "
-    "Un administrador ya ha sido avisado."
-)
-
-SUPPORT_ABUSE_LABEL = "🚩 Reportar abuso o reclamación"
-SUPPORT_CONTACT_LABEL = "📞 Contactar soporte"
-TERMS_LABEL = "📜 Condiciones de uso"
+# v1.6.2: SIN pantalla de soporte dentro del bot. Si hay contacto oficial
+# (SUPPORT_USERNAME), el menú principal lleva un botón «✉️ Contacto» que
+# abre directamente el chat de Telegram; sin contacto, no aparece.
+CONTACT_LABEL = "✉️ Contacto"
 
 # ------------------------------------------------------------------ factura
 
@@ -110,10 +68,8 @@ FACTURA_NOTE = "El pago será verificado antes de procesar tu pedido."
 
 # ------------------------------------------------------------------ errores
 
-ERROR_GENERIC = (
-    "⚠️ Ocurrió un error inesperado al procesar la solicitud. El incidente quedó "
-    "registrado y el equipo fue notificado. Inténtalo de nuevo en unos minutos."
-)
+# v1.6.2: corto y profesional, sin tecnicismos («incidente») para el cliente.
+ERROR_GENERIC = "⚠️ Algo salió mal. Inténtalo de nuevo en unos minutos."
 
 # v1.6.1: la pasarela rechazó la SOLICITUD (HTTP 4xx, p. ej. un campo no
 # admitido). Distinto de una caída: nada de «pasarela no disponible» aquí.
@@ -147,5 +103,5 @@ SUSPENDED_TEXT = (
     "<b>⛔ Cuenta suspendida</b>\n\n"
     "Motivo: {reason}\n\n"
     "No puedes realizar compras en este estado. Si crees que se trata de un "
-    "error, contacta con soporte."
+    "error, escríbenos."
 )

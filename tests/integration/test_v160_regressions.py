@@ -34,7 +34,7 @@ async def _walk_to_factura(client, *, qty: int = 5):
     for _ in range(qty - 1):
         await client.press("+")
     await client.press("Cotizar")
-    await client.press("Acepto")
+    await client.press("Confirmar pedido")
 
 
 # ------------------------------------------------------- factura alojada siempre

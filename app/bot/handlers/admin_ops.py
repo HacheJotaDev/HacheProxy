@@ -340,7 +340,7 @@ async def incidents_section(call: CallbackQuery, callback_data: AdminCB, bundle,
         if order.status == "review":
             rows.append([btn("🔁 Reintentar aprovisionamiento", AdminCB(section="incidents", action="retry", arg=str(oid)).pack())])
             rows.append([btn("↩️ Reembolsar", AdminCB(section="incidents", action="refund", arg=str(oid)).pack())])
-        rows.append([btn("‹ Incidencias", AdminCB(section="incidents").pack())])
+        rows.append([btn("‹ Alertas", AdminCB(section="incidents").pack())])
         await safe_edit(call.message, text, kb(rows))
         await call.answer()
         return
@@ -377,7 +377,7 @@ async def incidents_section(call: CallbackQuery, callback_data: AdminCB, bundle,
         rows = [[btn("✏️ Responder", AdminCB(section="incidents", action="reply", arg=str(tid)).pack())]]
         if ticket.status != "closed":
             rows.append([btn("⏹ Cerrar", AdminCB(section="incidents", action="close", arg=str(tid)).pack())])
-        rows.append([btn("‹ Incidencias", AdminCB(section="incidents").pack())])
+        rows.append([btn("‹ Alertas", AdminCB(section="incidents").pack())])
         await safe_edit(call.message, text, kb(rows))
         await call.answer()
         return
@@ -420,7 +420,7 @@ async def incidents_section(call: CallbackQuery, callback_data: AdminCB, bundle,
             rows.append([btn("⛔ Suspender al implicado",
                              AdminCB(section="clients", action="suspend", arg=str(report.subject_user_id)).pack())])
         rows.append([btn("✅ Resolver", AdminCB(section="incidents", action="resolve", arg=str(rid)).pack())])
-        rows.append([btn("‹ Incidencias", AdminCB(section="incidents").pack())])
+        rows.append([btn("‹ Alertas", AdminCB(section="incidents").pack())])
         await safe_edit(call.message, text, kb(rows))
         await call.answer()
         return
@@ -482,7 +482,7 @@ async def _render_incidents(call: CallbackQuery, bundle) -> None:
     stale = await bundle.orders.stale_awaiting_payment(older_than_hours=2, limit=10)
     tickets = await support_service.open_tickets(bundle.session, limit=5)
     reports = await abuse_service.open_reports(bundle.session, limit=5)
-    lines = ["<b>🚨 Incidencias</b>", ""]
+    lines = ["<b>🚨 Alertas</b>", ""]
     rows = []
     lines.append(f"<b>Pedidos en revisión</b> · {len(reviews)}")
     for o in reviews:
@@ -502,7 +502,7 @@ async def _render_incidents(call: CallbackQuery, bundle) -> None:
             AdminCB(section="incidents", action="cancel_obsolete", arg=str(o.id)).pack(),
         )])
     if not (reviews or tickets or reports or stale):
-        lines.append("\n✅ Sin incidencias abiertas.")
+        lines.append("\n✅ Todo en orden.")
     rows.append([btn("‹ Panel", AdminCB(section="dash").pack())])
     await safe_edit(call.message, "\n".join(lines), kb(rows))
 

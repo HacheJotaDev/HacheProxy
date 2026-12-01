@@ -48,22 +48,17 @@ async def test_menu_principal_y_pantallas_informativas(env, monkeypatch):
     assert "simulado" not in client.text()
     assert client.has_button("Comprar proxies")
 
-    # v1.5.0: menú minimal — SOLO las 4 acciones del cliente; nada de guía,
-    # términos sueltos, cuenta ni pantalla de facturas.
+    # v1.6.2: menú limpio — 3 acciones del cliente; sin contacto
+    # configurado no aparece el botón «✉️ Contacto».
     labels = [b.get("text") or "" for b in client.buttons()]
     assert labels == [
         "🛒 Comprar proxies", "📦 Mis proxies",
-        "📋 Mis pedidos", "📞 Soporte",
+        "📋 Mis pedidos",
     ], labels
 
-    # Condiciones: accesibles desde Soporte (no desde el menú principal)
-    await client.press("Soporte")
-    assert "Soporte" in client.text()
-    await client.press("Condiciones de uso")
-    assert "Condiciones de uso" in client.text()
-    assert "versión" in client.text()
-    await client.press("Volver al menú")
-    assert "Menú principal" in client.text()
+    # Sin pantalla de soporte ni de condiciones dentro del bot (v1.6.2).
+    assert not client.has_button("Soporte")
+    assert not client.has_button("Condiciones")
 
     # Estados vacíos con salida directa
     await client.press("Mis pedidos")
@@ -74,40 +69,40 @@ async def test_menu_principal_y_pantallas_informativas(env, monkeypatch):
     await client.press("Volver al menú")
 
 
-async def test_soporte_contacto_directo_sin_tickets(env, monkeypatch):
-    """v1.5.0: soporte directo por Telegram — SIN flujo de tickets interno.
-
-    El contacto oficial aparece como botón URL (uno de soporte y el canal de
-    abuso/reclamaciones) junto a las condiciones; la base de datos conserva
-    los tickets históricos sin que exista flujo para crear otros.
+async def test_contacto_directo_en_el_menu_si_esta_configurado(env, monkeypatch):
+    """v1.6.2: SIN pantalla de soporte. Con contacto configurado, el menú
+    principal lleva UN botón «✉️ Contacto» con URL directa a t.me; no queda
+    ningún flujo de soporte dentro del bot.
     """
     env.settings.support_username = "soporte_demo"
     client = await make_client(env, monkeypatch, 111)
     await client.start()
-    await client.press("Soporte")
-    # Contacto directo con el username configurado (canal único y oficial)
+    # Un único botón URL: el contacto directo.
     urls = [b.get("url") for b in client.buttons() if b.get("url")]
-    assert urls == ["https://t.me/soporte_demo", "https://t.me/soporte_demo"], urls
-    assert "@soporte_demo" in client.text()
-    # Canal de abuso/reclamaciones + condiciones accesibles
-    assert client.has_button("Reportar abuso")
-    assert client.has_button("Condiciones de uso")
-    # SIN flujo de tickets: no queda ningún botón que abra uno
+    assert urls == ["https://t.me/soporte_demo"], urls
+    assert client.has_button("Contacto")
+    # Sin pantallas de soporte ni condiciones dentro del bot.
+    assert not client.has_button("Soporte")
+    assert not client.has_button("Reportar abuso")
+    assert not client.has_button("Condiciones")
     assert not client.has_button("Abrir un ticket")
+    # El resto del bot sigue operativo.
+    await client.press("Mis pedidos")
+    assert "pedidos" in client.text()
     await client.press("Volver al menú")
     assert "Menú principal" in client.text()
 
 
-async def test_soporte_sin_contacto_configurado_avisa_al_admin(env, monkeypatch):
-    """Sin SUPPORT_USERNAME: aviso honesto (sin datos ficticios) + alerta admin."""
+async def test_sin_contacto_configurado_no_hay_boton_de_contacto(env, monkeypatch):
+    """Sin SUPPORT_USERNAME: el menú simplemente no lleva contacto; sin
+    alertas al admin (v1.6.2: ya no existe la pantalla que las provocaba)."""
     client = await make_client(env, monkeypatch, 111)
     await client.start()
-    await client.press("Soporte")
-    assert "no está configurado" in client.text()
     assert not [b for b in client.buttons() if b.get("url")]
-    assert client.has_button("Condiciones de uso")
-    assert any("SUPPORT_USERNAME" in m for m in env.notifier.admin_messages)
-    await client.press("Volver al menú")
+    assert not client.has_button("Contacto")
+    assert env.notifier.admin_messages == []
+    await client.press("Mis pedidos")
+    assert "pedidos" in client.text()
 
 
 async def test_compra_per_gb_completa_y_cancelacion_de_pedido(env, monkeypatch):
@@ -136,7 +131,7 @@ async def test_compra_per_gb_completa_y_cancelacion_de_pedido(env, monkeypatch):
 
     await client.press("Cotizar")
     assert "Resumen del pedido" in client.text()
-    await client.press("Acepto")
+    await client.press("Confirmar pedido")
     assert "Factura de pago" in client.text()
     # v1.5.0: la URL de la factura hospedada vive en el botón «Pagar ahora»
     pay_now = [b for b in client.buttons() if b.get("url")]
@@ -236,7 +231,7 @@ async def test_doble_clic_en_aceptar_crea_un_solo_pedido(env, monkeypatch):
     await client.press("Cotizar")
 
     # Extrae el callback_data real del botón «Aceptar» y pulsa dos veces a la vez
-    button = client.find_button("Acepto")
+    button = client.find_button("Confirmar pedido")
     data = button["callback_data"]
     await asyncio.gather(client.press_data(data), client.press_data(data))
 
@@ -394,7 +389,7 @@ async def test_factura_alojada_sin_selector_de_moneda(env, monkeypatch):
     await client.press("Residencial Lite")
     await client.press("Elegir cantidad")
     await client.press("Cotizar")
-    await client.press("Acepto")
+    await client.press("Confirmar pedido")
 
     # Factura inmediata: sin pantalla de moneda, sin importes mínimos internos
     assert "Factura de pago" in client.text()
@@ -436,7 +431,7 @@ async def test_preActivacion_sin_pagos_con_live_desactivado(env, monkeypatch):
     await client.press("Residencial Lite")
     await client.press("Elegir cantidad")
     await client.press("Cotizar")
-    await client.press("Acepto")
+    await client.press("Confirmar pedido")
     assert "Pre-activación" in client.text()
     assert "no se ha creado ningún pedido" in client.text()
     assert "Factura generada" not in client.text()

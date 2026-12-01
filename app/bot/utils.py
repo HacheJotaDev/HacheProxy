@@ -90,10 +90,10 @@ def fmt_product_card(p: Product, mock: bool = False) -> str:
     return "\n".join(x for x in lines if x)
 
 
-def fmt_quote(q: Quote, product_name: str, terms_version: str) -> str:
-    """v1.5.0: cotización minimal — sin datos técnicos internos (recargos,
-    comisiones estimadas): eso es información del administrador, no del
-    cliente. Producto, cantidad, país/periodo y total: nada más."""
+def fmt_quote(q: Quote, product_name: str) -> str:
+    """v1.6.2: cotización minimal — el resumen natural de un checkout:
+    producto, cantidad, país/periodo y total. Sin datos técnicos internos
+    (recargos, comisiones) ni mención de condiciones."""
     lines = [
         "<b>🧾 Resumen del pedido</b>",
         "",
@@ -104,13 +104,10 @@ def fmt_quote(q: Quote, product_name: str, terms_version: str) -> str:
         lines.append(f"🌍 País: <b>{esc(q.country)}</b>")
     if q.period_days:
         lines.append(f"🗓 Periodo: <b>{q.period_days} días</b>")
-    lines += [
-        f"💰 Total: <b>{fmt_usd(q.total_cents)} USD</b>",
-        "",
-        f"Al continuar aceptas las condiciones de uso (versión {esc(terms_version)}).",
-    ]
+    lines.append(f"💰 Total: <b>{fmt_usd(q.total_cents)} USD</b>")
     if q.notes:
-        lines.append(f"<i>({esc(', '.join(q.notes))}</i>")
+        lines.append("")
+        lines.append(f"<i>{esc(', '.join(q.notes))}</i>")
     return "\n".join(lines)
 
 
@@ -208,7 +205,7 @@ def fmt_delivery(order: Order, result: dict | None) -> str:
 
 def fmt_lines(lines: list, country: str) -> str:
     if not lines:
-        return "No se generaron líneas. Inténtalo de nuevo o contacta con soporte."
+        return "No se generaron líneas. Inténtalo de nuevo."
     body = "\n".join(
         line if isinstance(line, str) else
         f"{line.get('host')}:{line.get('port')}:{line.get('user')}:{line.get('pass')}"

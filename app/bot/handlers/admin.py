@@ -50,7 +50,7 @@ def _admin_kb() -> InlineKeyboardMarkup:
     """Panel principal: agrupado por categorías de operación."""
     return kb([
         [btn("📊 Dashboard", AdminCB(section="dash").pack()),
-         btn("🚨 Incidencias", AdminCB(section="incidents").pack())],
+         btn("🚨 Alertas", AdminCB(section="incidents").pack())],
         [btn("🧮 Precios", AdminCB(section="pricing").pack()),
          btn("🗂 Catálogo", AdminCB(section="catalog").pack())],
         [btn("👥 Clientes", AdminCB(section="clients").pack())],
@@ -68,7 +68,7 @@ def _panel_kb() -> InlineKeyboardMarkup:
 
 PANEL_TITLE = (
     "<b>🛠 Panel de administración</b>\n\n"
-    "Operación: <b>Dashboard</b> · <b>Incidencias</b>\n"
+    "Operación: <b>Dashboard</b> · <b>Alertas</b>\n"
     "Comercio: <b>Precios</b> · <b>Catálogo</b>\n"
     "Clientes y sistema: <b>Clientes</b> · <b>Mantenimiento</b> · <b>Exportar</b> · <b>Auditoría</b>"
 )
@@ -81,13 +81,17 @@ async def admin_cmd(message: Message, user, state: FSMContext):
 
 
 @router.callback_query(AdminCB.filter(F.section == "exit"))
-async def admin_exit(call: CallbackQuery, user, state: FSMContext):
+async def admin_exit(call: CallbackQuery, bundle, user, state: FSMContext):
     from app.bot.keyboards import main_menu
 
     await state.clear()
     # Misma pantalla de menú que «Menú principal» del cliente: una sola
-    # representación del menú en todo el bot.
-    await safe_edit(call.message, "Menú principal", main_menu(user.role == "admin"))
+    # representación del menú en todo el bot (v1.6.2: con contacto directo).
+    username = (bundle.settings.support_username or "").strip().lstrip("@")
+    await safe_edit(
+        call.message, "Menú principal",
+        main_menu(user.role == "admin", support_username=username),
+    )
     await call.answer()
 
 

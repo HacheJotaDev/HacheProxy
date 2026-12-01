@@ -314,9 +314,10 @@ async def _send_quote(message: Message, bundle, product: Product, sel: dict) -> 
     except (QuantityError, PricingError) as exc:
         await message.answer(f"⛔ {esc(str(exc))}")
         return
-    version = await bundle.settings_svc.get_terms_version()
+    # v1.6.2: la cotización es un resumen limpio del checkout; sin mención
+    # de condiciones (el pedido conserva su sello interno de versión).
     await message.answer(
-        fmt_quote(quote, product.name or product.provider_product_id, version),
+        fmt_quote(quote, product.name or product.provider_product_id),
         reply_markup=confirm_keyboard(product.id),
     )
 
@@ -336,10 +337,9 @@ async def _quote_and_confirm(call: CallbackQuery, bundle, state: FSMContext, pro
         await safe_edit(call.message, f"⛔ {esc(str(exc))}", reply_markup=back_home())
         await call.answer()
         return
-    version = await bundle.settings_svc.get_terms_version()
     await safe_edit(
         call.message,
-        fmt_quote(quote, product.name or product.provider_product_id, version),
+        fmt_quote(quote, product.name or product.provider_product_id),
         confirm_keyboard(product.id),
     )
     await call.answer()
@@ -349,14 +349,20 @@ async def _quote_and_confirm(call: CallbackQuery, bundle, state: FSMContext, pro
 
 
 @router.callback_query(ConfCB.filter(F.action == "cancel"))
-async def cancel_purchase(call: CallbackQuery, state: FSMContext, user):
+async def cancel_purchase(call: CallbackQuery, state: FSMContext, bundle, user):
     await state.clear()
-    await safe_edit(call.message, "✕ Compra cancelada.", main_menu(user.role == "admin"))
+    username = (bundle.settings.support_username or "").strip().lstrip("@")
+    await safe_edit(
+        call.message, "✕ Compra cancelada.",
+        main_menu(user.role == "admin", support_username=username),
+    )
     await call.answer()
 
 
 @router.callback_query(ConfCB.filter(F.action == "accept"))
-async def accept_terms(call: CallbackQuery, callback_data: ConfCB, bundle, user, state: FSMContext):
+async def confirm_order(call: CallbackQuery, callback_data: ConfCB, bundle, user, state: FSMContext):
+    """v1.6.2: «✓ Confirmar pedido» — sin pantalla de condiciones; el pedido
+    sigue registrando su sello interno de versión (auditoría, invisible)."""
     suspended = _suspended_guard(user)
     if suspended:
         await safe_edit(call.message, suspended, reply_markup=back_home())

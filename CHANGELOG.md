@@ -2,6 +2,44 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.6.2] — 2026-12-01
+
+Rediseño limpio de la interfaz: profesional, moderna y fácil de usar.
+Quedan fuera las pantallas que no aporta valor al cliente.
+
+**Fuera (según lo pedido):**
+- Pantalla de **términos y condiciones** y TODA su presencia en la interfaz
+  (botón «Ver condiciones», mención en la cotización, etiqueta del soporte).
+  El pedido sigue registrando su sello interno de versión de condiciones
+  (auditoría interna, invisible en la UI).
+- **Soporte por medio del bot**: sin pantalla de Soporte y sin botones de
+  soporte en el menú y en la factura. Lo único que queda (solo si
+  `SUPPORT_USERNAME` está configurado) es un botón directo
+  «✉️ Contacto» en el menú principal que abre el chat de Telegram.
+- El tecnicismo **«incidente»** de los mensajes del cliente («Algo salió
+  mal. Inténtalo de nuevo en unos minutos.»). El panel de administración
+  pasa a llamar «🚨 Alertas» a la sección de incidencias (mismo
+  funcionamiento: pedidos en revisión, tickets históricos, reportes y
+  obsoletos).
+
+**Diseño:**
+- Menú del cliente: 3 acciones claras (🛒 Comprar proxies, 📦 Mis proxies,
+  📋 Mis pedidos) + «✉️ Contacto» solo si hay contacto; máx. 2 por fila.
+- Bienvenida limpia: marca, propuesta de valor («Proxies premium · pago en
+  criptomonedas») y siguiente paso.
+- Cotización = resumen natural del checkout (producto, cantidad, país,
+  periodo, total) con confirmación directa «✓ Confirmar pedido».
+- Factura alojada de v1.6.0 conservada íntegra (solo sin el botón de
+  soporte, que ya no existe).
+
+**Intacto:** flujo comercial, pagos/facturas NOWPayments, entrega,
+controles comerciales (pre-activación, saldo del proveedor, revisión
+administrativa), panel de administración funcional. Sin migraciones.
+
+**Pruebas:** 234 passed + 1 skipped (229 + 5 nuevas de v1.6.2: menú limpio
+con y sin contacto, flujo de compra sin condiciones con sello interno,
+textos sin «incidente» y sin módulos TERMS/SUPPORT, sección «Alertas»).
+
 ## [1.6.1] — 2026-12-01
 
 BUG de factura NOWPayments: HTTP 400 real en producción al crear la

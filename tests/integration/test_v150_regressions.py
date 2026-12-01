@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from sqlalchemy import select
 
-from app.db.models import Order, Product, SupportTicket
+from app.db.models import Order, SupportTicket
 from tests.conftest import seed_catalog
 from tests.integration.tg_client import make_client
 
@@ -31,7 +31,6 @@ FACTURA_BUTTONS_HOSTED = [
     ["💳 Pagar ahora"],
     ["🔄 Ya pagué", "🔁 Cambiar plan"],
     ["❌ Cancelar pago"],
-    ["📞 Soporte"],
     ["« Volver al menú"],
 ]
 FACTURA_BUTTONS_DIRECT = FACTURA_BUTTONS_HOSTED[1:]
@@ -63,7 +62,7 @@ async def test_factura_hospedada_estilo_botulp(env, monkeypatch):
     client = await make_client(env, monkeypatch, 311)
     await client.start()
     await _walk_to_quote(client)
-    await client.press("Acepto")
+    await client.press("Confirmar pedido")
 
     text = client.text()
     # Estructura del mensaje según la captura de referencia.
@@ -96,7 +95,7 @@ async def test_factura_alojada_tambien_sin_dominio_publico(env, monkeypatch):
     client = await make_client(env, monkeypatch, 312)
     await client.start()
     await _walk_to_quote(client)
-    await client.press("Acepto")
+    await client.press("Confirmar pedido")
 
     text = client.text()
     assert text.startswith("💳 Factura de pago")
@@ -120,7 +119,7 @@ async def test_cambiar_plan_cancela_el_pendiente_y_vuelve(env, monkeypatch):
     client = await make_client(env, monkeypatch, 313)
     await client.start()
     await _walk_to_quote(client)
-    await client.press("Acepto")
+    await client.press("Confirmar pedido")
     assert "Factura de pago" in client.text()
 
     await client.press("Cambiar plan")
@@ -144,7 +143,7 @@ async def test_ya_pague_verifica_y_cancelar_pago_cierra(env, monkeypatch):
     client = await make_client(env, monkeypatch, 314)
     await client.start()
     await _walk_to_quote(client)
-    await client.press("Acepto")
+    await client.press("Confirmar pedido")
     await client.press("Ya pagué")
     assert "Esperando pago" in client.text()
     await client.press("Cancelar pago")
@@ -165,7 +164,7 @@ async def test_menu_cliente_exacto_y_panel_solo_para_admins(env, monkeypatch):
     await client.start()
     assert _button_rows(client) == [
         ["🛒 Comprar proxies", "📦 Mis proxies"],
-        ["📋 Mis pedidos", "📞 Soporte"],
+        ["📋 Mis pedidos"],
     ]
     assert not client.has_button("Panel de administración")
     assert not client.has_button("Mi cuenta")
@@ -188,7 +187,7 @@ async def test_menu_cliente_exacto_y_panel_solo_para_admins(env, monkeypatch):
     await admin.press("Volver al menú del cliente")
     assert _button_rows(admin) == [
         ["🛒 Comprar proxies", "📦 Mis proxies"],
-        ["📋 Mis pedidos", "📞 Soporte"],
+        ["📋 Mis pedidos"],
         ["🛠 Panel de administración"],
     ]
 
@@ -208,24 +207,23 @@ async def test_callbacks_obsoletos_no_rompen_el_bot(env, monkeypatch):
 # ----------------------------------------------------------------- soporte
 
 
-async def test_soporte_directo_canal_unico(env, monkeypatch):
-    """Contacto oficial + abuso/reclamaciones + condiciones; sin tickets."""
+async def test_contacto_directo_en_el_menu(env, monkeypatch):
+    """v1.6.2: SIN pantalla de soporte. Un único botón «✉️ Contacto» (URL
+    directa a t.me) en el menú principal cuando hay contacto configurado."""
     await seed_catalog(env)
     env.settings.support_username = "hachesoporte"
     client = await make_client(env, monkeypatch, 317)
     await client.start()
-    await client.press("Soporte")
 
-    assert "Escríbenos directamente" in client.text()
-    assert "@hachesoporte" in client.text()
-    urls = [b.get("url") for b in client.buttons() if b.get("url")]
-    assert urls == ["https://t.me/hachesoporte", "https://t.me/hachesoporte"], urls
     labels = [t for row in _button_rows(client) for t in row]
-    assert "📞 Contactar soporte" in labels
-    assert "🚩 Reportar abuso o reclamación" in labels
-    # SIN flujo de tickets interno: no existe botón que abra uno.
-    assert "Abrir un ticket" not in labels
-    # Y ningún texto pide al cliente crear uno.
+    assert labels == [
+        "🛒 Comprar proxies", "📦 Mis proxies",
+        "📋 Mis pedidos", "✉️ Contacto",
+    ], labels
+    urls = [b.get("url") for b in client.buttons() if b.get("url")]
+    assert urls == ["https://t.me/hachesoporte"], urls
+    # Sin pantalla de soporte dentro del bot: nada que la abra.
+    assert not client.has_button("Reportar abuso")
     assert "ticket" not in client.text().lower()
 
 
@@ -247,7 +245,7 @@ async def test_tickets_historicos_conservados_y_visibles_al_admin(env, monkeypat
     admin = await make_client(env, monkeypatch, 999)
     await admin.start()
     await admin.press("Panel de administración")
-    await admin.press("Incidencias")
+    await admin.press("Alertas")
     assert "Tickets abiertos · 1" in admin.text()
     await admin.press("Ticket #")
     assert "Consulta histórica" in admin.text()
@@ -259,32 +257,25 @@ async def test_tickets_historicos_conservados_y_visibles_al_admin(env, monkeypat
 # ------------------------------------------------------- condiciones y FSM
 
 
-async def test_condiciones_desde_la_cotizacion_no_pierden_la_compra(env, monkeypatch):
-    """«Ver condiciones» no limpia la FSM: «Acepto» sigue siendo válido."""
+async def test_cotizacion_sin_condiciones_y_confirmacion_directa(env, monkeypatch):
+    """v1.6.2: la cotización no menciona condiciones; «Confirmar pedido»
+    la convierte en factura directamente (el pedido conserva su sello
+    interno de versión como registro de auditoría)."""
     await seed_catalog(env)
     client = await make_client(env, monkeypatch, 319)
     await client.start()
     await _walk_to_quote(client)
-    assert "Resumen del pedido" in client.text()
+    quote = client.text()
+    assert "Resumen del pedido" in quote
+    assert "condiciones" not in quote.lower()
 
-    async with env.sm() as session:
-        product = (
-            await session.execute(
-                select(Product).where(Product.provider_product_id == "residential-lite")
-            )
-        ).scalar_one()
-        pid = product.id
-
-    await client.press("Ver condiciones")
-    assert "Condiciones de uso" in client.text()
-    assert "versión" in client.text()
-    # Salida desde la pantalla de condiciones.
-    assert client.has_button("Volver al menú")
-
-    # El cliente vuelve a pulsar «Acepto» en el mensaje anterior de la
-    # cotización (comportamiento real de Telegram): la selección sobrevive.
-    await client.press_data(f"conf:accept:{pid}")
+    await client.press("Confirmar pedido")
     assert "Factura de pago" in client.text()
+
+    # El sello interno de versión sigue registrado (invisible en la UI).
+    async with env.sm() as session:
+        order = (await session.execute(select(Order))).scalars().one()
+        assert order.terms_version
 
 
 # ------------------------------------------------------------- navegación
@@ -302,7 +293,6 @@ async def test_navegacion_completa_con_salida_ruta_per_gb(env, monkeypatch):
         ("Residencial Lite", "Residencial Lite"),
         ("Elegir cantidad", "Cantidad"),
         ("Cotizar", "Resumen del pedido"),
-        ("Ver condiciones", "Condiciones de uso"),
     ]
     for boton, fragmento in pasos:
         await client.press(boton)
@@ -312,8 +302,10 @@ async def test_navegacion_completa_con_salida_ruta_per_gb(env, monkeypatch):
             boton,
             [t for row in _button_rows(client) for t in row],
         )
-    await client.press("Volver al menú")
-    assert "Menú principal" in client.text()
+    # La cotización se cierra cancelando la compra (v1.6.2: sin condiciones).
+    await client.press("Cancelar compra")
+    assert "Compra cancelada" in client.text()
+    assert client.has_button("Comprar proxies")
 
 
 async def test_navegacion_completa_con_salida_ruta_per_ip(env, monkeypatch):
@@ -348,7 +340,7 @@ async def test_navegacion_completa_con_salida_ruta_per_ip(env, monkeypatch):
     assert "Resumen del pedido" in client.text()
     assert "🌍 País: USA" in client.text()
     assert "🗓 Periodo: 30 días" in client.text()
-    await client.press("Acepto")
+    await client.press("Confirmar pedido")
     assert "Factura de pago" in client.text()
     assert "🌍 País: USA" in client.text()
 
@@ -369,7 +361,7 @@ async def test_help_breve_sin_manual(env, monkeypatch):
     assert "Guía" not in start_text
     assert _button_rows(client) == [
         ["🛒 Comprar proxies", "📦 Mis proxies"],
-        ["📋 Mis pedidos", "📞 Soporte"],
+        ["📋 Mis pedidos"],
     ]
 
 
@@ -383,7 +375,7 @@ async def test_cotizacion_y_factura_sin_datos_tecnicos(env, monkeypatch):
     assert "Resumen del pedido" in quote
     for palabra in ("Recargo", "Comisión", "pasarela", "proveedor", "residential-lite"):
         assert palabra not in quote, palabra
-    await client.press("Acepto")
+    await client.press("Confirmar pedido")
     factura = client.text()
     assert "Factura de pago" in factura
     for palabra in ("Recargo", "Comisión", "residential-lite", "markup", "yourCost"):

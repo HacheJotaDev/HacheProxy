@@ -417,7 +417,7 @@ async def test_sin_monedas_la_compra_llega_a_la_factura(env, monkeypatch):
     await client.press("Residencial Lite")
     await client.press("Elegir cantidad")
     await client.press("Cotizar")
-    await client.press("Acepto")
+    await client.press("Confirmar pedido")
     text = client.text()
     # Factura alojada directa: enlace individual y sin direcciones internas.
     assert "Factura de pago" in text
@@ -553,7 +553,7 @@ async def test_sin_teclado_de_moneda_en_telegram(env, monkeypatch):
     await client.press("Residencial Lite")
     await client.press("Elegir cantidad")
     await client.press("Cotizar")
-    await client.press("Acepto")
+    await client.press("Confirmar pedido")
     labels = [b.get("text") or "" for b in client.buttons()]
     assert "Factura de pago" in client.text()
     assert not any("USDT" in t or "BEP20" in t or t == "ETH" for t in labels), labels

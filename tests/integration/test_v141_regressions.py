@@ -227,7 +227,7 @@ async def test_error_de_lectura_de_monedas_no_bloquea_la_compra(env, monkeypatch
     await client.press("Residencial Lite")
     await client.press("Elegir cantidad")
     await client.press("Cotizar")
-    await client.press("Acepto")
+    await client.press("Confirmar pedido")
     # Factura alojada directa: sin callejón ni dependencia de listas de monedas
     assert "Factura de pago" in client.text()
     pay_now = [b for b in client.buttons() if b.get("url")]
@@ -252,7 +252,7 @@ async def test_lista_real_del_comercio_no_aparece_en_telegram(env, monkeypatch):
     for _ in range(4):  # 5 GB
         await client.press("+")
     await client.press("Cotizar")
-    await client.press("Acepto")
+    await client.press("Confirmar pedido")
     # Factura alojada inmediata: ninguna de las 9 monedas reales aparece
     # como botón de Telegram (ni monedas ni redes).
     assert "Factura de pago" in client.text()

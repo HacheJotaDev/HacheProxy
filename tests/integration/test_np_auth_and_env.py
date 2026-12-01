@@ -64,7 +64,7 @@ async def _buy_flow(client):
     await client.press("Residencial Lite")
     await client.press("Elegir cantidad")
     await client.press("Cotizar")
-    await client.press("Acepto")
+    await client.press("Confirmar pedido")
 
 
 async def test_403_invalid_api_key_regresion(env, monkeypatch):

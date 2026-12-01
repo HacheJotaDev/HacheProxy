@@ -1,8 +1,9 @@
-"""Fábricas de callback data y teclados inline. Sistema de diseño HacheProxy v1.5.
+"""Fábricas de callback data y teclados inline. Sistema de diseño HacheProxy v1.6.
 
-Reglas de navegación (v1.5.0 — rediseño de la experiencia):
-- Menú del cliente: SOLO 4 acciones (Comprar proxies, Mis proxies, Mis
-  pedidos, Soporte). El panel de administración es exclusivo de admins.
+Reglas de navegación (v1.6.2 — rediseño limpio):
+- Menú del cliente: 3 acciones (Comprar proxies, Mis proxies, Mis pedidos)
+  más «✉️ Contacto» SOLO si hay contacto configurado (botón URL directo,
+  sin pantalla de soporte). El panel de administración es exclusivo de admins.
 - Máximo 2 botones por fila; las acciones primarias ocupan una fila propia.
 - Retorno consistente: "‹ Volver" (un nivel arriba) y "« Volver al menú".
 - Cancelación explícita ("✕ Cancelar") en cada flujo con pasos.
@@ -21,9 +22,9 @@ from app.services.catalog import CATEGORY_LABELS
 
 
 class MenuCB(CallbackData, prefix="menu"):
-    # v1.5.0: guide/account/payments/new_ticket desaparecen (menú minimal);
-    # terms sigue accesible desde la cotización y el soporte.
-    action: str  # home|buy|products|history|support|terms|cancel_flow
+    # v1.6.2: support/terms desaparecen (sin pantalla de soporte ni
+    # condiciones); los callback antiguos simplemente no tienen handler.
+    action: str  # home|buy|products|history|cancel_flow
 
 
 class CatCB(CallbackData, prefix="cat"):
@@ -108,39 +109,23 @@ def flow_cancel() -> InlineKeyboardMarkup:
     ])
 
 
-def main_menu(is_admin: bool = False) -> InlineKeyboardMarkup:
-    """v1.5.0: menú del cliente minimal — solo lo que un cliente necesita."""
+def main_menu(is_admin: bool = False, support_username: str = "") -> InlineKeyboardMarkup:
+    """v1.6.2: menú del cliente limpio — 3 acciones + «✉️ Contacto» directo
+    (botón URL a t.me) SOLO si hay contacto configurado. Sin pantalla de
+    soporte: menos pantallas, menos ruido."""
     rows = [
         [btn("🛒 Comprar proxies", MenuCB(action="buy").pack()),
          btn("📦 Mis proxies", MenuCB(action="products").pack())],
-        [btn("📋 Mis pedidos", MenuCB(action="history").pack()),
-         btn("📞 Soporte", MenuCB(action="support").pack())],
+        [btn("📋 Mis pedidos", MenuCB(action="history").pack())],
     ]
+    if support_username:
+        from app.bot import texts
+
+        rows[-1].append(InlineKeyboardButton(
+            text=texts.CONTACT_LABEL, url=f"https://t.me/{support_username}"
+        ))
     if is_admin:
         rows.append([btn("🛠 Panel de administración", AdminCB(section="dash").pack())])
-    return kb(rows)
-
-
-def support_keyboard(support_username: str = "") -> InlineKeyboardMarkup:
-    """v1.5.0: soporte directo por Telegram — sin flujo de tickets.
-
-    - Contacto oficial (botón URL a t.me/<SUPPORT_USERNAME>).
-    - Canal de reportes de abuso y reclamaciones (mismo contacto oficial).
-    - Condiciones de uso (reclamaciones y denuncias se rigen por ellas).
-    Sin contacto configurado: solo condiciones y retorno (mensaje honesto).
-    """
-    from app.bot import texts
-
-    rows: list[list[InlineKeyboardButton]] = []
-    if support_username:
-        rows.append([InlineKeyboardButton(
-            text=texts.SUPPORT_CONTACT_LABEL, url=f"https://t.me/{support_username}"
-        )])
-        rows.append([InlineKeyboardButton(
-            text=texts.SUPPORT_ABUSE_LABEL, url=f"https://t.me/{support_username}"
-        )])
-    rows.append([btn(texts.TERMS_LABEL, MenuCB(action="terms").pack())])
-    rows.append([home_btn()])
     return kb(rows)
 
 
@@ -235,13 +220,11 @@ def quantity_keyboard(product_id: int, value: int, min_q: int, max_q: int | None
 
 
 def confirm_keyboard(product_id: int) -> InlineKeyboardMarkup:
-    """v1.5.0: las condiciones completas se consultan AQUÍ (al aceptar), no
-    como botón suelto del menú principal. «Ver condiciones» abre la pantalla
-    de condiciones SIN limpiar el FSM: la cotización sigue en el mensaje
-    anterior y «Acepto» sigue siendo válido al volver."""
+    """v1.6.2: confirmación limpia — Confirmar pedido o cancelar. La pantalla
+    de condiciones desaparece de la interfaz (el pedido conserva su sello
+    interno de versión como registro de auditoría)."""
     return kb([
-        [btn("✓ Acepto y continúo", ConfCB(action="accept", product_id=product_id).pack())],
-        [btn("📜 Ver condiciones", MenuCB(action="terms").pack())],
+        [btn("✓ Confirmar pedido", ConfCB(action="accept", product_id=product_id).pack())],
         [btn("✕ Cancelar compra", ConfCB(action="cancel", product_id=product_id).pack())],
     ])
 
@@ -252,7 +235,7 @@ def invoice_keyboard(order_id: int, pay_url: str | None = None) -> InlineKeyboar
     v1.6.0: la factura alojada es el ÚNICO formato de pago, así que
     «💳 Pagar ahora» (enlace individual de NOWPayments) está SIEMPRE.
     - 🔄 Ya pagué (verificación contra NOWPayments) | 🔁 Cambiar plan.
-    - ❌ Cancelar pago · 📞 Soporte · « Volver al menú.
+    - ❌ Cancelar pago · « Volver al menú (v1.6.2: sin botón de soporte).
     """
     rows: list[list[InlineKeyboardButton]] = []
     if pay_url:
@@ -262,7 +245,6 @@ def invoice_keyboard(order_id: int, pay_url: str | None = None) -> InlineKeyboar
         btn("🔁 Cambiar plan", PayCB(action="change_plan", order_id=order_id).pack()),
     ])
     rows.append([btn("❌ Cancelar pago", PayCB(action="cancel", order_id=order_id).pack())])
-    rows.append([btn("📞 Soporte", MenuCB(action="support").pack())])
     rows.append([home_btn()])
     return kb(rows)
 

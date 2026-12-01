@@ -37,7 +37,7 @@ async def _walk_to_factura(client):
     for _ in range(4):  # 5 GB
         await client.press("+")
     await client.press("Cotizar")
-    await client.press("Acepto")  # términos → factura alojada
+    await client.press("Confirmar pedido")  # términos → factura alojada
 
 
 async def _enable_currencies(env, currencies=("btc", "eth")):
