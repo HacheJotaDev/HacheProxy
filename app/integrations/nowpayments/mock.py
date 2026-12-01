@@ -48,6 +48,8 @@ class MockNowPaymentsClient:
         self.min_amount = min_amount
         self._invoices: dict[str, dict] = {}
         self._payments: dict[str, dict] = {}
+        self._payments_by_invoice: dict[str, list[str]] = {}  # v1.6.6: VARIOS pagos por factura
+        self._created_seq: dict[str, int] = {}  # v1.6.6: orden determinista de creación
         self.expire_immediately: bool = False
         # v1.6.0: modela la página alojada real — el pago NO existe hasta
         # que el cliente elige la criptomoneda en la página de NOWPayments.
@@ -97,6 +99,9 @@ class MockNowPaymentsClient:
                 "outcome_currency": "usd",
                 "order_id": order_id,
             }
+            # v1.6.6: el listado por invoiceId también ve el pago directo.
+            self._payments_by_invoice.setdefault(iid, []).append(pid)
+            self._created_seq[pid] = len(self._created_seq)
         return NpInvoice(
             invoice_id=iid,
             invoice_url=f"https://mock.nowpayments.demo/payment/?iid={iid}",
@@ -174,49 +179,77 @@ class MockNowPaymentsClient:
             return None
         if inv.get("payment_id"):
             return inv["payment_id"]
-        pid = f"mock_pay_{uuid.uuid4().hex[:12]}"
+        pid = self._create_invoice_payment(invoice_id, currency)
         inv["payment_id"] = pid
         inv["pay_currency"] = currency
+        return pid
+
+    def _create_invoice_payment(self, invoice_id: str, currency: str = "btc", *,
+                                status: str = "waiting", actually_paid: float = 0.0) -> str:
+        """v1.6.6: crea UN pago de la factura (una fila por selección de
+        moneda, como la página alojada real). Registra el orden de creación
+        para el listado oficial (desc por created_at)."""
+        inv = self._invoices[invoice_id]
+        pid = f"mock_pay_{uuid.uuid4().hex[:12]}"
         self._payments[pid] = {
             "payment_id": pid,
             "invoice_id": invoice_id,
-            "payment_status": "waiting",
+            "payment_status": status,
             "price_amount": inv["price_amount"],
             "price_currency": inv.get("price_currency") or "usd",
             "pay_amount": round(float(inv["price_amount"]) * 62500.0, 8),
             "pay_currency": currency,
-            "actually_paid": 0.0,
-            "outcome_amount": 0.0,
+            "actually_paid": actually_paid,
+            "outcome_amount": actually_paid,
             "outcome_currency": "usd",
             "order_id": inv.get("order_id") or "",
         }
+        self._payments_by_invoice.setdefault(invoice_id, []).append(pid)
+        self._created_seq[pid] = len(self._created_seq)
+        return pid
+
+    def add_invoice_payment(self, invoice_id: str, status: str, *, currency: str = "btc",
+                            actually_paid: float | None = None) -> str:
+        """v1.6.6 (BUG-02): añade un pago EXTRA a la factura (segundo intento
+        del cliente en la página alojada) para probar el manejo de varias
+        transacciones por invoiceId."""
+        inv = self._invoices[invoice_id]
+        pid = self._create_invoice_payment(
+            invoice_id, currency, status=status,
+            actually_paid=float(actually_paid) if actually_paid is not None else 0.0,
+        )
+        inv.setdefault("extra_payment_ids", []).append(pid)
         return pid
 
     async def list_payments_by_invoice(
         self, invoice_id: str, *, limit: int = 10
     ) -> list[NpPayment]:
-        """v1.6.0: GET /payment/?invoiceId=… del mock: pagos de la factura."""
-        inv = self._invoices.get(invoice_id)
-        if not inv or not inv.get("payment_id"):
-            return []
-        pay = dict(self._payments[inv["payment_id"]])
-        return [
-            NpPayment(
-                payment_id=pay["payment_id"],
-                invoice_id=invoice_id,
-                payment_status=pay.get("payment_status"),
-                status=pay.get("payment_status"),
-                price_amount=pay.get("price_amount"),
-                price_currency=pay.get("price_currency"),
-                pay_amount=pay.get("pay_amount"),
-                pay_currency=pay.get("pay_currency"),
-                actually_paid=pay.get("actually_paid"),
-                outcome_amount=pay.get("outcome_amount"),
-                outcome_currency=pay.get("outcome_currency"),
-                order_id=pay.get("order_id"),
-                raw={"mock": True},
+        """v1.6.0: GET /payment/?invoiceId=… del mock: pagos de la factura.
+
+        v1.6.6: puede devolver VARIOS pagos (un intento por selección de
+        moneda), del más RECIENTE al más antiguo, como la API oficial."""
+        pids = list(reversed(self._payments_by_invoice.get(invoice_id, [])))[:max(1, int(limit))]
+        out: list[NpPayment] = []
+        for pid in pids:
+            pay = dict(self._payments[pid])
+            out.append(
+                NpPayment(
+                    payment_id=pay["payment_id"],
+                    invoice_id=invoice_id,
+                    payment_status=pay.get("payment_status"),
+                    status=pay.get("payment_status"),
+                    price_amount=pay.get("price_amount"),
+                    price_currency=pay.get("price_currency"),
+                    pay_amount=pay.get("pay_amount"),
+                    pay_currency=pay.get("pay_currency"),
+                    actually_paid=pay.get("actually_paid"),
+                    outcome_amount=pay.get("outcome_amount"),
+                    outcome_currency=pay.get("outcome_currency"),
+                    order_id=pay.get("order_id"),
+                    raw={"mock": True},
+                )
             )
-        ]
+        return out
 
     async def get_payment(self, payment_id: str) -> NpPayment:
         pay = self._payments.get(payment_id)

@@ -106,8 +106,12 @@ async def test_partial_payment_goes_to_review(env):
         expected = payment.price_amount_usd_cents
 
     # Mock: 5 GB → 2.00 USD esperado; pagamos la mitad en cripto (actually_paid=1)
-    env.np.set_status(invoice_id, "finished", actually_paid=1.0)
-    payload, sig = env.np.build_ipn_payload(invoice_id, "finished", actually_paid=1.0)
+    # v1.6.6: un parcial PENDIENTE es «partially_paid» (estado oficial de
+    # NOWPayments para «se recibió menos, decisión del comercio pendiente»).
+    # «finished» significa factura CERRADA (parcial ACEPTADO): ese flujo se
+    # prueba en test_v166_regressions.py (reconciliación del parcial aceptado).
+    env.np.set_status(invoice_id, "partially_paid", actually_paid=1.0)
+    payload, sig = env.np.build_ipn_payload(invoice_id, "partially_paid", actually_paid=1.0)
     async with env.sm() as session:
         bundle = env.container.bundle(session)
         outcome = await bundle.payments.handle_ipn(json.dumps(payload).encode(), sig)

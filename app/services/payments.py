@@ -22,11 +22,12 @@ import json
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 
 from app.config import Settings
 from app.db.models import Order, Payment, WebhookEvent
-from app.integrations.nowpayments import NpError, NpParseError, NpPayment, verify_ipn_signature
+from app.integrations.nowpayments import NpAuthError, NpError, NpParseError, NpPayment, verify_ipn_signature
 from app.logging_setup import get_logger
 from app.money import decimal_to_cents, fmt_usd, is_partial
 from app.services import audit, ledger
@@ -39,6 +40,31 @@ logger = get_logger(__name__)
 PAY_OK_STATUSES = ("finished", "confirmed", "sending")
 PAY_BAD_STATUSES = ("failed", "expired")
 PAYMENT_REFUND = "refunded"
+
+# v1.6.6 (BUG-04): ciclo de vida OFICIAL de un pago NOWPayments (documentación
+# «Payment statuses»): waiting → confirming → confirmed → sending → finished,
+# con parcialidad explícita (partially_paid) y terminales negativas
+# (failed/expired/refunded). El RANK define la MONOTONÍA: un evento que llega
+# tarde (IPN duplicado/reordenado, consulta antigua) NUNCA rebobina un estado
+# más avanzado — p. ej. un IPN «waiting» tras «finished» es un no-op.
+STATUS_RANK = {
+    "waiting": 0,
+    "confirming": 1,
+    "confirmed": 2,
+    "sending": 2,
+    "partially_paid": 3,
+    "finished": 4,
+    "failed": 4,
+    "expired": 4,
+    "refunded": 5,
+}
+
+# v1.6.6 (BUG-06): los pagos en «partially_paid» (decisión del comercio
+# pendiente en el panel de NOWPayments) permanecen en la cola de conciliación
+# durante esta ventana: si el comercio ACEPTA el parcial (partially_paid →
+# finished, la transición real del incidente de producción), el conciliador lo
+# detecta y reconcilia el pedido sin intervención manual.
+PARTIAL_RECHECK_DAYS = 30
 
 
 class PaymentError(Exception):
@@ -129,7 +155,8 @@ class PaymentService:
 
         Devuelve {"ok", "status": ok|auth_error|error, "http_status",
         "environment", "base_url", "alt_environment", "alt_ok",
-        "alt_http_status", "recommendation", "hint", "mock"}.
+        "alt_http_status", "recommendation", "hint", "mock",
+        "jwt_configured" (v1.6.6) }.
         """
         environment = self._environment_label()
         base_url = self.settings.nowpayments_base_url
@@ -138,12 +165,17 @@ class PaymentService:
             "https://api.nowpayments.io/v1" if self.settings.nowpayments_sandbox
             else "https://api-sandbox.nowpayments.io/v1"
         )
+        # v1.6.6 (BUG-01): diagnóstico de las credenciales JWT (sin valores).
+        # El cliente real expone la property has_jwt_credentials; el mock no
+        # la define (simulación: sin JWT real).
+        _jwt_attr = getattr(self.np, "has_jwt_credentials", None)
         result: dict = {
             "ok": False, "status": "error", "http_status": None,
             "environment": environment, "base_url": base_url,
             "alt_environment": alt_environment, "alt_base_url": alt_base_url,
             "alt_ok": None, "alt_http_status": None, "recommendation": "",
             "hint": "", "mock": False,
+            "jwt_configured": bool(_jwt_attr() if callable(_jwt_attr) else _jwt_attr),
         }
         try:
             await self.np.get_merchant_currencies()
@@ -517,7 +549,11 @@ class PaymentService:
         self.session.add(event)
         try:
             await self.session.flush()
-        except Exception:
+        except IntegrityError:
+            # v1.6.6 (BUG-05): deduplicación por hash del cuerpo — UNA única
+            # causa de conflicto (dedup_key único). Cualquier otro error de
+            # integridad se relanza: responder «duplicate» a NOWPayments por
+            # un fallo interno ocultaría un problema real.
             await self.session.rollback()
             return {"status": "duplicate", "code": 200}
 
@@ -564,6 +600,9 @@ class PaymentService:
         return result
 
     async def _find_payment(self, invoice_id, payment_id) -> Payment | None:
+        """Localiza el registro local de la factura (v1.6.6 BUG-02: la relación
+        invoice_id ↔ pedido interno es la CLAVE de asociación; el payment_id
+        es un dato de continuación, no la clave de búsqueda)."""
         if invoice_id:
             res = await self.session.execute(
                 select(Payment).where(Payment.invoice_id == str(invoice_id))
@@ -578,44 +617,152 @@ class PaymentService:
             return res.scalar_one_or_none()
         return None
 
-    async def _discover_invoice_payment(self, payment: Payment) -> NpPayment | None:
-        """v1.6.0: localiza el pago de una factura alojada SIN IPN.
+    # v1.6.6 (BUG-02): precedencia para elegir entre VARIOS pagos de la misma
+    # factura (el cliente puede reintentar la página alojada y NOWPayments
+    # crea UN pago por selección de moneda). No se elige «el primero» a ciegas:
+    # se valida cada candidato (invoice_id + order_id) y se prefiere el estado
+    # más decisivo; a igualdad gana el más reciente (la API devuelve desc por
+    # created_at).
+    _CANDIDATE_RANK = {
+        "finished": 5,
+        "partially_paid": 4,
+        "confirmed": 3,
+        "sending": 3,
+        "confirming": 2,
+        "waiting": 1,
+        "failed": 0,
+        "expired": 0,
+        "refunded": 0,
+    }
+
+    @staticmethod
+    def _classify_np_error(exc: NpError) -> str:
+        """v1.6.6 (BUG-03): clase de fallo de la pasarela para el mensaje al
+        cliente y los diagnósticos. auth = credenciales/JWT; rate_limit = 429;
+        network = sin respuesta (conexión/timeout); provider = HTTP 4xx/5xx
+        del proveedor; parse = respuesta ilegible."""
+        if isinstance(exc, NpAuthError):
+            return "auth"
+        if isinstance(exc, NpParseError):
+            return "parse"
+        if exc.status_code == 429:
+            return "rate_limit"
+        if exc.status_code is None:
+            return "network"
+        return "provider"
+
+    async def _discover_invoice_payment(
+        self, payment: Payment, order_number: str | None = None
+    ) -> tuple[NpPayment | None, str | None]:
+        """v1.6.6 (BUG-02): localiza el pago de una factura alojada SIN IPN.
 
         GET /payment/?invoiceId={id} (parámetro oficial «filtering payments
-        by certain invoice ID»): cuando el cliente elige la criptomoneda en
-        la página de NOWPayments, la pasarela crea el pago y esta consulta lo
-        descubre sin esperar el webhook. Errores de red/API → None (el
-        cliente ve la nota «aún sin actividad de pago» y puede reintentar).
+        by certain invoice ID», con JWT — BUG-01). Diferencias con la versión
+        anterior:
+        - Devuelve (pago, clase_de_error): un fallo de la pasarela (401 sin
+          JWT, 429, red, 5xx…) YA NO se presenta como «sin actividad de pago»
+        — el llamante distingue consulta exitosa vacía de error real (BUG-03).
+        - VALIDA cada candidato: descarta filas de OTRA factura (invoice_id
+          distinto) o de OTRO pedido (order_id distinto del número interno)
+          para no contabilizar pagos ajenos.
+        - MULTIPLES pagos: no toma arbitrariamente el primero; elige por
+          precedencia de estado (finished > partially_paid > activos >
+          terminales negativos) y a igualdad el más reciente; TODOS los
+          candidatos quedan auditados en raw_payload.
         """
         if not payment.invoice_id:
-            return None
+            return None, None
         try:
-            found = await self.np.list_payments_by_invoice(payment.invoice_id, limit=5)
+            found = await self.np.list_payments_by_invoice(payment.invoice_id, limit=10)
         except NpError as exc:
+            kind = self._classify_np_error(exc)
             logger.warning(
-                "Descubrimiento de pago por invoiceId=%s falló: %s", payment.invoice_id, exc
+                "Descubrimiento de pago por invoiceId=%s falló (%s): %s",
+                payment.invoice_id, kind, exc,
             )
-            return None
-        for candidate in found:
-            if candidate.payment_id:
-                return candidate
-        return None
+            return None, kind
+        candidates: list[NpPayment] = []
+        excluded: list[dict] = []
+        for row in found:
+            if not isinstance(row, NpPayment) or not row.payment_id:
+                continue
+            # Asociación estricta: solo pagos de ESTA factura y de ESTE pedido.
+            if row.invoice_id and str(row.invoice_id) != str(payment.invoice_id):
+                excluded.append({"payment_id": row.payment_id, "reason": "other_invoice"})
+                continue
+            if order_number and row.order_id and str(row.order_id) != str(order_number):
+                excluded.append({"payment_id": row.payment_id, "reason": "order_id_mismatch"})
+                continue
+            candidates.append(row)
+        # Auditoría completa del descubrimiento (sin montos sensibles: IDs y estados).
+        payment.raw_payload = {
+            **(payment.raw_payload or {}),
+            "discovered_payments": [
+                {
+                    "payment_id": c.payment_id,
+                    "status": c.effective_status,
+                    "order_id": c.order_id,
+                }
+                for c in candidates
+            ],
+            **({"excluded_payments": excluded} if excluded else {}),
+        }
+        if excluded:
+            logger.warning(
+                "Factura %s: %d transacción(es) descartada(s) por asociación inválida (%s)",
+                payment.invoice_id, len(excluded), ", ".join(e["reason"] for e in excluded),
+            )
+        if not candidates:
+            if found:
+                # La pasarela devolvió pagos pero NINGUNO pertenece a este
+                # pedido/factura: no se adopta ninguno (evita contabilizar
+                # pagos ajenos). Se registra y se trata como «sin pago propio».
+                logger.warning(
+                    "Factura %s: %d transacciones informadas por la pasarela, ninguna "
+                    "asociable al pedido %s (order_id/invoice_id no coinciden).",
+                    payment.invoice_id, len(found), order_number or "?",
+                )
+            return None, None
+        # Continuidad: si ya conocíamos un payment_id y sigue listado, manda.
+        if payment.payment_id:
+            for c in candidates:
+                if c.payment_id == payment.payment_id:
+                    return c, None
+        def _rank(c: NpPayment) -> int:
+            return self._CANDIDATE_RANK.get((c.effective_status or "").lower(), 0)
+
+        best: NpPayment | None = None
+        best_rank = -1
+        for c in candidates:  # orden oficial: más reciente primero
+            r = _rank(c)
+            if r > best_rank:
+                best, best_rank = c, r
+        return best, None
+
+    async def _verify_with_api_strict(self, payment: Payment) -> tuple[NpPayment | None, str | None]:
+        """v1.6.6 (BUG-03): verificación GET /payment/{payment_id} con clase de
+        error. (pago, None) si la API respondió; (None, clase) si falló."""
+        if not payment.payment_id:
+            return None, None
+        try:
+            return await self.np.get_payment(payment.payment_id), None
+        except NpError as exc:
+            kind = self._classify_np_error(exc)
+            logger.warning("Verificación con NOWPayments falló (%s): %s", kind, exc)
+            return None, kind
 
     async def _verify_with_api(self, payment: Payment) -> NpPayment | None:
-        """Verificación por consulta: GET /payment/{payment_id} (endpoint real).
+        """Verificación por consulta: GET /payment/{payment_id} (endpoint real,
+        autenticado con x-api-key). Compatibilidad: envoltorio de la versión
+        estricta que solo devuelve el pago (o None ante cualquier fallo).
 
         v1.6.0: el payment_id llega por IPN (con dominio público) o por
         descubrimiento con GET /payment/?invoiceId=… (sin dominio); GET
         /invoice/{id} sigue sin existir en la API real (v1.2.0, 404
         verificado en ambos entornos).
         """
-        try:
-            if payment.payment_id:
-                return await self.np.get_payment(payment.payment_id)
-        except NpError as exc:
-            logger.warning("Verificación con NOWPayments falló: %s", exc)
-            return None
-        return None
+        verified, _kind = await self._verify_with_api_strict(payment)
+        return verified
 
     # ---------------------------------------------------------------- aplicación de estados
 
@@ -638,13 +785,41 @@ class PaymentService:
         return None, False
 
     async def apply_status(self, payment: Payment, np: NpPayment) -> dict:
-        """Aplica un estado verificado a payment + order. Idempotente."""
+        """Aplica un estado verificado a payment + order. Idempotente.
+
+        v1.6.6 (BUG-04): máquina de estados MONÓTONA conforme al ciclo de vida
+        oficial. Cambios clave:
+        - Guard de orden: un evento que llega tarde (IPN reordenado, consulta
+          antigua) NUNCA rebobina un estado más avanzado (waiting tras
+          finished es un no-op).
+        - «finished» = factura CERRADA por NOWPayments: el comercio aceptó el
+          pago (total o parcial). Ya no se re-valida la parcialidad: un parcial
+          PENDIENTE es «partially_paid»; un parcial ACEPTADO oficialmente es
+          «finished» y se reconcilia con la política existente (auditoría del
+          faltante + alerta al admin, sin bloquear la entrega).
+        - «partially_paid» sigue pasando a revisión humana (decisión pendiente).
+        """
         status = np.effective_status
         expected = int(payment.price_amount_usd_cents)
         received, is_estimate = self.received_usd_cents(np, expected)
+        current = (payment.payment_status or "").lower()
 
+        # --- Guard de monotonicidad (BUG-04/BUG-05: eventos fuera de orden) ---
+        new_rank = STATUS_RANK.get(status, 0)
+        cur_rank = STATUS_RANK.get(current, 0)
+        if current and new_rank < cur_rank and status != PAYMENT_REFUND:
+            # «refunded» es el único evento legítimo posterior a un final.
+            logger.info(
+                "Evento tardío %s sobre pago %s (estado actual %s): no-op (no rebobina)",
+                status, payment.payment_id or payment.invoice_id, current,
+            )
+            return {"outcome": "stale_event", "status": current}
+
+        # Campos INFORMATIVOS (montos, visualización, auditoría). El
+        # payment_status decisivo lo fija la transición atómica de cada rama
+        # (no se pre-asigna: el UPDATE ... WHERE compara el estado EN BASE DE
+        # DATOS para decidir quién gana la transición final).
         payment.invoice_status = status
-        payment.payment_status = status
         if np.actually_paid is not None:
             payment.actually_paid = Decimal(str(np.actually_paid))
         if np.pay_amount is not None:
@@ -668,15 +843,84 @@ class PaymentService:
                 await self.session.flush()
                 if res.rowcount != 1:
                     return {"outcome": "already_final"}
+                payment.is_final = True
+                payment.payment_status = status
             else:
                 payment.is_final = True
+                payment.payment_status = PAYMENT_REFUND
                 await self.session.flush()
             return await self._apply_bad_final(payment, status, received)
 
-        # Estados positivos
-        if status in PAY_OK_STATUSES:
+        # --- parcial PENDIENTE: decisión del comercio aún no tomada ---
+        if status == "partially_paid":
+            if not payment.is_final:
+                res = await self.session.execute(
+                    update(Payment)
+                    .where(Payment.id == payment.id, Payment.is_final == False)  # noqa: E712
+                    .values(is_final=True, payment_status="partially_paid", updated_at=datetime.now(timezone.utc))
+                )
+                await self.session.flush()
+                payment.is_final = True
+                payment.payment_status = "partially_paid"
+                if res.rowcount == 1:
+                    await self._apply_partial(payment, received or 0, is_estimate)
+            else:
+                payment.payment_status = "partially_paid"
+            await self.session.flush()
+            return {"outcome": "partial"}
+
+        # --- finished: factura cerrada — pago ACEPTADO (total o parcial) ---
+        if status == "finished":
+            # Gana la transición quien actualice una fila NO final O un parcial
+            # pendiente (partially_paid → finished, la transición real del
+            # incidente: el comercio aceptó el parcial desde el panel).
+            res = await self.session.execute(
+                update(Payment)
+                .where(
+                    Payment.id == payment.id,
+                    or_(Payment.is_final == False, Payment.payment_status == "partially_paid"),  # noqa: E712
+                )
+                .values(is_final=True, payment_status="finished", paid_at=datetime.now(timezone.utc),
+                        updated_at=datetime.now(timezone.utc))
+            )
+            await self.session.flush()
+            if res.rowcount == 1:
+                payment.is_final = True
+                payment.payment_status = "finished"
+            elif current == "finished":
+                # Reaplicación idempotente (conciliador + IPN + botón a la vez).
+                payment.is_final = True
+                payment.payment_status = "finished"
+            else:
+                await self.session.flush()
+                return {"outcome": "already_final"}
+            await self.session.flush()
             if is_partial(expected, received):
-                # Pago parcial: se recibió menos de lo esperado → revisión humana
+                # Parcial ACEPTADO oficialmente (partially_paid → finished):
+                # la decisión humana se tomó en el panel de NOWPayments. Se
+                # registra el faltante y se concilia (sin revisión eterna).
+                await audit.log(
+                    self.session, "payment.partial_accepted",
+                    actor_type="system", entity_type="payment", entity_id=payment.id,
+                    data={
+                        "order_id": payment.order_id,
+                        "expected_cents": expected,
+                        "received_cents": received,
+                        "estimated": is_estimate,
+                        "note": "Parcial aceptado en NOWPayments (finished)",
+                    },
+                )
+                await self.notifier.admin_alert(
+                    f"ℹ️ Pedido del pago {payment.invoice_id or payment.payment_id}: NOWPayments "
+                    f"cerró la factura como FINISHED con un importe parcial aceptado "
+                    f"({fmt_usd(received or 0)} de {fmt_usd(expected)}). Pedido conciliado."
+                )
+            await self.orders.on_payment_verified(payment.order_id, payment)
+            return {"outcome": "paid", "status": "finished"}
+
+        if status in ("confirmed", "sending"):
+            if is_partial(expected, received):
+                # Parcialidad bajo un estado NO terminal: anomalía → revisión humana
                 if not payment.is_final:
                     res = await self.session.execute(
                         update(Payment)
@@ -684,26 +928,22 @@ class PaymentService:
                         .values(is_final=True, payment_status="partially_paid", updated_at=datetime.now(timezone.utc))
                     )
                     await self.session.flush()
+                    payment.is_final = True
+                    payment.payment_status = "partially_paid"
                     if res.rowcount == 1:
                         await self._apply_partial(payment, received or 0, is_estimate)
-                return {"outcome": "partial"}
-            if status == "finished":
-                # finished = factura cerrada y acreditada por NOWPayments
-                res = await self.session.execute(
-                    update(Payment)
-                    .where(Payment.id == payment.id, Payment.is_final == False)  # noqa: E712
-                    .values(is_final=True, payment_status="finished", paid_at=datetime.now(timezone.utc),
-                            updated_at=datetime.now(timezone.utc))
-                )
+                else:
+                    payment.payment_status = "partially_paid"
                 await self.session.flush()
-                if res.rowcount != 1 and payment.payment_status == "finished":
-                    return {"outcome": "already_final"}
-            if status in ("confirmed", "sending", "finished"):
-                await self.orders.on_payment_verified(payment.order_id, payment)
-                return {"outcome": "paid", "status": status}
-            return {"outcome": "ok", "status": status}
+                return {"outcome": "partial"}
+            payment.payment_status = status
+            await self.session.flush()
+            await self.orders.on_payment_verified(payment.order_id, payment)
+            return {"outcome": "paid", "status": status}
 
         # waiting/confirming: sin cambios financieros
+        payment.payment_status = status
+        await self.session.flush()
         return {"outcome": "in_progress", "status": status}
 
     async def _apply_bad_final(self, payment: Payment, status: str, received: int | None) -> dict:
@@ -756,69 +996,136 @@ class PaymentService:
     # ---------------------------------------------------------------- verificación manual y conciliación
 
     async def check_order_payment(self, order: Order) -> str:
-        """Verificación manual (botón de estado): consulta la API oficial y aplica."""
+        """Verificación manual (botón «Ya pagué»): consulta la API oficial y aplica.
+
+        v1.6.6 (BUG-02/BUG-03): el resultado DISTINGUE la causa:
+        - "sin_payment_id": consulta EXITOSA sin pagos aún (mensaje «todavía
+          no consta actividad de pago»: es legítimo).
+        - "error_pasarela": NO se pudo consultar (401 sin JWT, 429, red,
+          timeout, 5xx, respuesta ilegible). NUNCA se muestra como «no hay
+          actividad»: el cliente ve la advertencia de verificación fallida y
+          NO vuelve a pagar.
+        - "sin_factura": pedido sin factura.
+        - Estados de pago verificados: paid/partial/cancelled/refunded/…
+        """
         res = await self.session.execute(select(Payment).where(Payment.order_id == order.id))
         payment = res.scalars().first()
         if payment is None:
             return "sin_factura"
         if not payment.payment_id:
-            # v1.6.0: factura alojada sin payment_id conocido (sin IPN por
+            # v1.6.0/1.6.6: factura alojada sin payment_id conocido (sin IPN por
             # falta de dominio público, o moneda aún sin elegir en la página
             # de NOWPayments): se descubre por consulta oficial
-            # (GET /payment/?invoiceId=…) antes de rendirse.
-            discovered = await self._discover_invoice_payment(payment)
+            # (GET /payment/?invoiceId=…, con JWT).
+            discovered, err_kind = await self._discover_invoice_payment(payment, order.number)
+            if err_kind is not None:
+                return "error_pasarela"
             if discovered is None or not discovered.payment_id:
                 return "sin_payment_id"
             payment.payment_id = discovered.payment_id
             if discovered.pay_currency:
                 payment.pay_currency = discovered.pay_currency
             await self.session.flush()
-        verified = await self._verify_with_api(payment)
+        verified, _kind = await self._verify_with_api_strict(payment)
         if verified is None:
-            return "error_verificacion"
+            return "error_pasarela"
         outcome = await self.apply_status(payment, verified)
         await self.session.flush()
         return str(outcome.get("outcome") or outcome.get("status") or "ok")
 
     async def reconcile_pending(self, limit: int = 25) -> dict:
-        """Conciliación periódica: re-verifica pagos abiertos contra la API."""
+        """Conciliación periódica: re-verifica pagos abiertos contra la API.
+
+        v1.6.6 (BUG-06):
+        - AISLAMIENTO: un fallo de la pasarela en UN pago (401/429/red) NO
+          interrumpe la conciliación de los demás: cada pago se procesa en su
+          propio try y el fallo se cuenta y registra.
+        - Los pagos en «partially_paid» permanecen en la cola (ventana de
+          PARTIAL_RECHECK_DAYS): si el comercio acepta el parcial en el panel
+          de NOWPayments (partially_paid → finished, la transición real del
+          incidente de producción), el pedido se reconcilia automáticamente
+          sin tocar la base de datos a mano ni exigir un nuevo pago.
+        - Diagnóstico por clase de error en el reporte.
+        """
         cutoff = datetime.now(timezone.utc) - timedelta(hours=48)
+        partial_cutoff = datetime.now(timezone.utc) - timedelta(days=PARTIAL_RECHECK_DAYS)
         res = await self.session.execute(
             select(Payment)
             .where(
-                Payment.is_final == False,  # noqa: E712
-                Payment.created_at >= cutoff,
-                Payment.payment_status.is_(None) | Payment.payment_status.in_(
-                    ("waiting", "confirming", "confirmed", "sending")
-                ),
+                or_(
+                    # abiertos recientes: sin estado o en ciclo de vida activo
+                    and_(
+                        Payment.is_final == False,  # noqa: E712
+                        Payment.created_at >= cutoff,
+                        Payment.payment_status.is_(None)
+                        | Payment.payment_status.in_(("waiting", "confirming", "confirmed", "sending")),
+                    ),
+                    # parciales pendientes: la aceptación del comercio puede
+                    # llegar después (partially_paid → finished)
+                    and_(
+                        Payment.payment_status == "partially_paid",
+                        Payment.created_at >= partial_cutoff,
+                    ),
+                )
             )
             .limit(limit)
         )
         payments = list(res.scalars())
-        stats = {"checked": 0, "paid": 0, "failed": 0, "errors": 0, "discovered": 0}
+        stats = {
+            "checked": 0, "paid": 0, "failed": 0, "errors": 0, "discovered": 0,
+            "partial_rechecked": 0,
+        }
+        err_kinds: dict[str, int] = {}
         for payment in payments:
-            # v1.6.0: facturas alojadas sin payment_id (sin IPN o moneda aún
-            # sin elegir en la página): se descubre por consulta antes de
-            # verificar. Si todavía no hay pago, no hay nada que hacer.
-            if not payment.payment_id and payment.invoice_id:
-                discovered = await self._discover_invoice_payment(payment)
-                if discovered is None or not discovered.payment_id:
+            is_partial_recheck = payment.payment_status == "partially_paid"
+            try:
+                # v1.6.0/1.6.6: facturas alojadas sin payment_id (sin IPN o moneda
+                # aún sin elegir en la página): se descubre por consulta antes de
+                # verificar. Si todavía no hay pago, no hay nada que hacer.
+                if not payment.payment_id and payment.invoice_id:
+                    order_number = None
+                    order_row = await self.session.get(Order, payment.order_id)
+                    if order_row is not None:
+                        order_number = order_row.number
+                    discovered, kind = await self._discover_invoice_payment(payment, order_number)
+                    if kind is not None:
+                        stats["errors"] += 1
+                        err_kinds[kind] = err_kinds.get(kind, 0) + 1
+                        continue
+                    if discovered is None or not discovered.payment_id:
+                        continue
+                    payment.payment_id = discovered.payment_id
+                    if discovered.pay_currency:
+                        payment.pay_currency = discovered.pay_currency
+                    await self.session.flush()
+                    stats["discovered"] += 1
+                stats["checked"] += 1
+                if is_partial_recheck:
+                    stats["partial_rechecked"] += 1
+                verified, kind = await self._verify_with_api_strict(payment)
+                if verified is None:
+                    stats["errors"] += 1
+                    if kind:
+                        err_kinds[kind] = err_kinds.get(kind, 0) + 1
                     continue
-                payment.payment_id = discovered.payment_id
-                if discovered.pay_currency:
-                    payment.pay_currency = discovered.pay_currency
-                await self.session.flush()
-                stats["discovered"] += 1
-            stats["checked"] += 1
-            verified = await self._verify_with_api(payment)
-            if verified is None:
+                outcome = await self.apply_status(payment, verified)
+                if outcome.get("outcome") in {"paid"}:
+                    stats["paid"] += 1
+                if outcome.get("status") in PAY_BAD_STATUSES:
+                    stats["failed"] += 1
+            except NpError as exc:
+                # AISLAMIENTO (BUG-06): el fallo de ESTE pago (autenticación,
+                # 429, red…) no aborta la conciliación de los demás.
+                kind = self._classify_np_error(exc)
                 stats["errors"] += 1
+                err_kinds[kind] = err_kinds.get(kind, 0) + 1
+                logger.warning(
+                    "Conciliación del pago %s falló (%s): %s",
+                    payment.payment_id or payment.invoice_id, kind, exc,
+                )
                 continue
-            outcome = await self.apply_status(payment, verified)
-            if outcome.get("outcome") in {"paid"}:
-                stats["paid"] += 1
-            if outcome.get("status") in PAY_BAD_STATUSES:
-                stats["failed"] += 1
+        if err_kinds:
+            stats["error_kinds"] = err_kinds
         return stats
 
     async def expire_stale_orders(self) -> int:

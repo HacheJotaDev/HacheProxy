@@ -62,10 +62,25 @@ el IPN secret, comparar con el header `x-nowpayments-sig` en tiempo constante.
 Implementación: `app/integrations/nowpayments/ipn.py` (+ pruebas que reproducen el
 algoritmo de referencia con una implementación independiente).
 
+**JWT (v1.6.6, obligatorio para el listado de pagos):** `GET /v1/payment/` exige
+x-api-key **Y** un Bearer JWT que se obtiene de `POST /v1/auth` con el email y la
+contraseña de la cuenta del panel (`NOWPAYMENTS_AUTH_EMAIL` /
+`NOWPAYMENTS_AUTH_PASSWORD`). El JWT caduca ~5 minutos (documentación oficial);
+el cliente lo cachea en memoria, lo reutiliza mientras sea válido, lo renueva por
+expiración (claim `exp`, margen 30 s, fallback 4 min — criterio del SDK oficial)
+y ante un 401 lo renueva y reintenta UNA vez, serializando las autenticaciones
+simultáneas. Los valores NUNCA se registran en logs ni se exponen en mensajes.
+Sin estas credenciales el descubrimiento por factura responde 401 (la verificación
+por IPN y `GET /payment/{id}` no las necesita).
+
 **Estados de pago manejados:** `waiting`, `confirming`, `confirmed`, `sending`,
-`finished` (pago acreditado → aprovisiona), `failed`, `expired` (cancela pedido),
-`refunded` (asiento contable + alerta). `actually_paid` menor al esperado → **pago parcial
-→ revisión humana**.
+`finished` (factura cerrada: pago ACEPTADO, total o parcial → aprovisiona),
+`failed`, `expired` (cancela pedido), `refunded` (asiento contable + alerta).
+`partially_paid` = parcial PENDIENTE (decisión del comercio sin tomar) → revisión
+humana; si el comercio ACEPTA el parcial en el panel, NOWPayments cierra la
+factura como `finished` y el pedido se reconcilia automáticamente (v1.6.6).
+La máquina de estados es MONÓTONA: los eventos reordenados/duplicados no
+rebobinan un estado más avanzado.
 
 **Sandbox:** `https://api-sandbox.nowpayments.io/v1` con `NOWPAYMENTS_SANDBOX=true`
 (default). Producción: cuenta real + `NOWPAYMENTS_SANDBOX=false`.
@@ -74,7 +89,9 @@ algoritmo de referencia con una implementación independiente).
 
 `HPROXY_API_KEY`, `HPROXY_API_MODE` (mock|live), `HPROXY_API_BASE_URL`,
 `NOWPAYMENTS_API_KEY`, `NOWPAYMENTS_IPN_SECRET`, `NOWPAYMENTS_SANDBOX`,
-`NOWPAYMENTS_IPN_PATH_TOKEN`, `PUBLIC_BASE_URL`. Sin claves → mocks (sin dinero real).
+`NOWPAYMENTS_IPN_PATH_TOKEN`, `NOWPAYMENTS_AUTH_EMAIL`, `NOWPAYMENTS_AUTH_PASSWORD`
+(v1.6.6: credenciales del panel para el JWT de `GET /v1/payment/`),
+`PUBLIC_BASE_URL`. Sin claves → mocks (sin dinero real).
 
 ## Reglas anti doble recargo
 

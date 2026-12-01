@@ -60,12 +60,23 @@ class Reconciler:
             report["payments"] = await bundle.payments.reconcile_pending()
 
             # Órdenes en aprovisionamiento demoradas: poll de estado del proveedor
+            # v1.6.6 (BUG-06): el fallo de UNA orden no detiene el polling de las demás.
             stuck = await bundle.orders.stuck_provisioning(older_than_minutes=3)
             polled = 0
+            failed = 0
             for order in stuck:
-                await bundle.orders.poll_provider_order(order)
-                polled += 1
+                try:
+                    await bundle.orders.poll_provider_order(order)
+                    polled += 1
+                except Exception as exc:
+                    failed += 1
+                    logger.warning(
+                        "Poll de aprovisionamiento falló para el pedido %s: %s",
+                        getattr(order, "number", order.id), exc,
+                    )
             report["provisioning_polled"] = polled
+            if failed:
+                report["provisioning_polled_failed"] = failed
 
             # Pedidos vencidos sin pago
             report["expired_cancelled"] = await bundle.payments.expire_stale_orders()

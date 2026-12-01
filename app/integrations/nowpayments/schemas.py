@@ -79,6 +79,20 @@ class NpError(Exception):
         super().__init__(message)
 
 
+class NpAuthError(NpError):
+    """v1.6.6 (BUG-01): rechazo de AUTENTICACIÓN en un endpoint protegido.
+
+    Cubre los dos casos que antes se presentaban como un NpError genérico:
+    - HTTP 401/403 del endpoint (p. ej. GET /v1/payment/ sin Bearer JWT: la
+      API real responde «Authorization header is empty»).
+    - Credenciales ausentes EN EL PROYECTO (sin NOWPAYMENTS_AUTH_EMAIL/
+      NOWPAYMENTS_AUTH_PASSWORD no hay forma de obtener el JWT).
+    La distinción importa (BUG-03): un rechazo de autenticación NO es
+    «ausencia de actividad de pago»; el cliente debe ver una advertencia de
+    verificación fallida, nunca «todavía no consta actividad de pago».
+    """
+
+
 class NpParseError(NpError):
     """v1.4.1: la respuesta llegó (HTTP 200) pero su FORMA no se entiende.
 

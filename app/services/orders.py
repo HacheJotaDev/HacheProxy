@@ -300,9 +300,32 @@ class OrderService:
         if order is None:
             return None
         if not await self._transition(order_id, "awaiting_payment", "paid"):
-            logger.info("Pedido %s ya no estaba en awaiting_payment; no-op idempotente", order.number)
-            return None
-        order.status = "paid"
+            # v1.6.6 (BUG-04): reconciliación de un parcial ACEPTADO. Cuando
+            # NOWPayments cierra la factura como «finished», el comercio ya
+            # tomó la decisión humana en su panel (aceptar el pago parcial):
+            # la revisión causada por el parcial pendiente queda RESUELTA y el
+            # pedido continúa con la política existente (paid → provisioning,
+            # con sus propias paradas de seguridad). Mismo camino que
+            # admin_retry_provisioning, pero disparado por información
+            # auténtica de la pasarela — nunca se fuerza un estado a mano.
+            if payment.payment_status == "finished" and await self._transition(order_id, "review", "paid"):
+                order.status = "paid"
+                order.review_reason = None
+                await audit.log(
+                    self.session, "order.reconciled_from_review",
+                    actor_type="system", entity_type="order", entity_id=order.id,
+                    data={
+                        "number": order.number,
+                        "reason": "Parcial aceptado en NOWPayments (partially_paid → finished)",
+                        "payment_id": payment.payment_id,
+                        "invoice_id": payment.invoice_id,
+                    },
+                )
+            else:
+                logger.info("Pedido %s ya no estaba en awaiting_payment; no-op idempotente", order.number)
+                return None
+        else:
+            order.status = "paid"
 
         await ledger.record(
             self.session, "revenue",

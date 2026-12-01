@@ -2,6 +2,98 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.6.6] — 2026-12-01
+
+Corrección crítica de NOWPayments y conciliación de pagos reales. Causa raíz
+del incidente de producción (primera compra real, pedido pendiente):
+**GET /v1/payment/?invoiceId=… exige Bearer JWT y el cliente solo enviaba
+x-api-key** — la API real respondía 401 «Authorization header is empty (Bearer
+JWTtoken is required)», el descubrimiento de pagos nunca funcionó y el 401 se
+presentaba al cliente como «Todavía no consta actividad de pago».
+
+### BUG-01 — Autenticación JWT (causa raíz confirmada)
+- Cliente: `POST /v1/auth` con `NOWPAYMENTS_AUTH_EMAIL`/`NOWPAYMENTS_AUTH_PASSWORD`
+  (credenciales del PANEL), token cacheado en memoria, reutilizado mientras sea
+  válido, renovado por expiración (claim `exp`; margen 30 s y fallback 4 min,
+  mismo criterio del SDK oficial: el token documentado caduca en ~5 min) y
+  renovación + UN reintento ante un 401. Autenticaciones simultáneas
+  serializadas con `asyncio.Lock` (una sola en vuelo). Diagnóstico claro en el
+  arranque (`validate_runtime`) y en logs SIN exponer secretos.
+- `GET /v1/payment/` pasa por `_request_bearer` (x-api-key + Bearer);
+  `GET /v1/payment/{id}` sigue siendo solo x-api-key (SDK oficial).
+- Nuevo error tipado `NpAuthError` (subclass de `NpError`): el rechazo de
+  autenticación es distinguible de la ausencia real de pagos.
+
+### BUG-02 — Descubrimiento y asociación de pagos
+- El descubrimiento por invoiceId VALIDA cada candidato: descarta transacciones
+  de otra factura o de otro pedido (`order_id`), no adopta «el primero» a
+  ciegas: precedencia por estado (finished > partially_paid > activos >
+  terminales) y a igualdad el más reciente; TODOS los candidatos quedan
+  auditados en `raw_payload.discovered_payments` (y los excluidos en
+  `excluded_payments`). La factura puede tener varios pagos (reintentos del
+  cliente en la página alojada).
+
+### BUG-03 — Botón «Ya pagué» honesto
+- Distingue consulta exitosa sin pagos («Todavía no consta actividad de pago»,
+  legítimo) de fallo de comunicación (401 sin JWT, 429, red, timeout, 5xx):
+  ahora muestra «⚠️ No pudimos verificar tu pago en este momento. Si ya
+  realizaste la transferencia, no vuelvas a pagar. Intenta verificar nuevamente
+  más tarde». Un error de la pasarela JAMÁS se presenta como «no hay actividad».
+
+### BUG-04 — Máquina de estados y reconciliación parcial→finished
+- Maquinaria de estados MONÓTONA (rank oficial): eventos reordenados o
+  duplicados no rebobinan un estado más avanzado.
+- Diferencia parcial PENDIENTE (`partially_paid` → revisión humana, política
+  existente) de parcial ACEPTADO (`finished` — la factura se cierra cuando el
+  comercio acepta el pago en el panel de NOWPayments → se concilia: auditoría
+  `payment.partial_accepted`, alerta al admin con el faltante y pedido
+  continúa `paid → provisioning`). Era la validación local que rechazaba
+  permanentemente el pedido real: `reconcile_pending` excluía los pagos en
+  `partially_paid` (ya finales) y `apply_status` re-clasificaba cualquier
+  `finished` con faltante como parcial.
+
+### BUG-05 — Webhooks IPN
+- Deduplicación solo por `IntegrityError` del hash del cuerpo (otros errores de
+  integridad se relanzan: nada se responde «duplicate» por un fallo interno).
+- Guard de monotonicidad aplicado a los IPN: un callback tardío («waiting» tras
+  «finished») es un no-op; el webhook «finished» sigue verificándose contra
+  `GET /payment/{id}` antes de aceptar; el fallo de verificación queda
+  registrado (`event.status=failed`) y es recuperable por el conciliador.
+
+### BUG-06 — Conciliador
+- AISLAMIENTO por pago: un fallo de la pasarela en UN pedido (401/429/red) no
+  interrumpe la conciliación de los demás; el reporte incluye
+  `error_kinds` por clase de fallo.
+- Los pagos en `partially_paid` permanecen en la cola de conciliación hasta
+  30 días (ventana `PARTIAL_RECHECK_DAYS`): la aceptación del parcial en el
+  panel (partially_paid → finished) reconcilia el pedido automáticamente.
+- El poll de aprovisionamiento aísla fallos por orden. El botón «Ya pagué»
+  verifica bajo demanda (sin esperar los 600 s del ciclo, ya existente) y
+  `RECONCILE_INTERVAL_MINUTES` sigue siendo configurable.
+
+### Recuperación de pedidos anteriores a la actualización
+- El pedido pendiente real (parcial aceptado, `finished` en NOWPayments) se
+  reconcilia por consulta auténtica a la API: sin nueva factura, sin tocar la
+  base de datos a mano, sin forzar estados, idempotente ante verificaciones
+  simultáneas de Telegram, IPN y conciliador.
+
+### Configuración nueva (`.env.example` / README / docs)
+- `NOWPAYMENTS_AUTH_EMAIL`, `NOWPAYMENTS_AUTH_PASSWORD` (email y contraseña de
+  la cuenta del panel de NOWPayments — para el JWT del listado de pagos).
+
+### Pruebas
+- 9 pruebas unitarias del cliente JWT (`tests/unit/test_np_jwt_client.py`):
+  Bearer+reutilización, expiración y renovación, 401 con reintento único, 401
+  persistente, ausencia de credenciales, 429/5xx, GET /payment/{id} sin JWT,
+  concurrencia (1 sola autenticación para 5 llamadas) y ausencia de secretos
+  en logs.
+- 16 regresiones de integración (`tests/integration/test_v166_regressions.py`):
+  los 16 casos obligatorios del incidente, incluida la recuperación del pedido
+  anterior a la actualización y la conciliación del parcial aceptado.
+- Ajustes de semántica oficial: el parcial pendiente de prueba usa
+  `partially_paid` (estado real de NOWPayments) y «API caída» ya no se muestra
+  como «sin actividad». Suite completa: **267 passed, 1 skipped**.
+
 ## [1.6.5] — 2026-12-01
 
 Panel limpio y fácil de usar (lo pedido): fuera lo innecesario, una sola

@@ -223,10 +223,18 @@ async def main() -> None:
 
     # v1.1.1 (ERROR-403): el entorno queda visible en el log; un mismatch
     # clave↔entorno es la causa nº1 de «403 Invalid api key».
-    np = NowPaymentsClient(settings.nowpayments_api_key, settings.nowpayments_base_url)
+    # v1.6.6 (BUG-01): el cliente lleva además las credenciales del panel para
+    # el JWT de GET /v1/payment/ (descubrimiento de pagos por factura).
+    np = NowPaymentsClient(
+        settings.nowpayments_api_key,
+        settings.nowpayments_base_url,
+        auth_email=settings.nowpayments_auth_email,
+        auth_password=settings.nowpayments_auth_password,
+    )
     logger.info(
-        "NOWPayments: cliente REAL · entorno=%s (%s)",
+        "NOWPayments: cliente REAL · entorno=%s (%s) · JWT=%s",
         settings.nowpayments_environment, settings.nowpayments_base_url,
+        "configurado" if np.has_jwt_credentials else "SIN credenciales (GET /payment/ fallará: ver docs)",
     )
 
     # ---- Notificador ----

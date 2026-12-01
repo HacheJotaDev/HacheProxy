@@ -1,10 +1,17 @@
 """Cliente HTTP de NOWPayments (httpx) — API v1 oficial.
 
 Endpoints usados (documentación oficial https://nowpayments.io/help/api,
-artículo «API and endpoint description» + colección oficial de Postman):
+artículo «API and endpoint description» + colección oficial de Postman y
+SDK oficial Node.js github.com/NowPaymentsIO/nowpayments-sdk-nodejs):
 - POST /invoice            — crear factura alojada (x-api-key)
 - POST /payment            — crear pago directo: devuelve payment_id + pay_address
-- GET  /payment/{id}       — estado del pago (fuente de verdad para verificación)
+- GET  /payment/{id}       — estado del pago (fuente de verdad para verificación;
+                             x-api-key; el SDK oficial NO le añade Bearer)
+- GET  /payment/           — LISTAR pagos (p. ej. ?invoiceId=…): exige
+                             x-api-key Y Bearer JWT (v1.6.6, BUG-01)
+- POST /auth               — JWT: POST {email, password} de la cuenta del panel
+                             → {token}; el JWT caduca en ~5 MINUTOS (documentado
+                             en la colección oficial de Postman)
 - GET  /min-amount         — importe mínimo del par currency_from→currency_to
 - GET  /merchant/coins     — monedas habilitadas del comercio (sondeo read-only)
 
@@ -15,18 +22,35 @@ Verificado contra la API real (v1.2.0, sondas de solo lectura sin clave):
 - GET /v1/invoice/{id} NO existe (404 en ambos entornos): el estado de una
   factura alojada solo se conoce por IPN (payment_id) o por GET /payment/{id}.
 
-Autenticación: header x-api-key. Entornos SEPARADOS con claves propias:
-sandbox https://api-sandbox.nowpayments.io/v1 · producción
-https://api.nowpayments.io/v1 (una clave de un entorno no existe en el otro).
+Autenticación (v1.6.6):
+- x-api-key: header permanente del cliente (endpoints de comercio).
+- JWT Bearer (BUG-01): GET /v1/payment/ responde 401 «Authorization header is
+  empty (Bearer JWTtoken is required)» sin él. El JWT se obtiene de POST /auth
+  con las credenciales del PANEL (NOWPAYMENTS_AUTH_EMAIL/NOWPAYMENTS_AUTH_PASSWORD),
+  se cachea EN MEMORIA reutilizándose mientras sea válido, se renueva por su
+  expiración (claim `exp`; fallback conservador de 4 min, skew 30 s — mismo
+  criterio del SDK oficial) y ante un 401 se renueva y reintenta UNA vez.
+  Las autenticaciones simultáneas se serializan con un asyncio.Lock (una sola
+  petición POST /auth en vuelo). NUNCA se registran el token ni la contraseña
+  en logs.
+
+Entornos SEPARADOS con claves propias: sandbox https://api-sandbox.nowpayments.io/v1
+· producción https://api.nowpayments.io/v1 (una clave de un entorno no existe en
+el otro).
 """
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import json
 import logging
+import time
 
 import httpx
 
 from app.integrations.nowpayments.schemas import (
+    NpAuthError,
     NpCurrencies,
     NpError,
     NpInvoice,
@@ -37,9 +61,24 @@ from app.integrations.nowpayments.schemas import (
 
 logger = logging.getLogger(__name__)
 
+# Documentado oficialmente: «JWT tokens expire in 5 minutes» (colección oficial
+# de Postman). El SDK oficial usa fallback de 4 min y skew de 30 s: el token se
+# considera caducado ANTES de su expiración real para no enviar JWT al límite.
+JWT_FALLBACK_TTL_SECONDS = 240.0
+JWT_REFRESH_SKEW_SECONDS = 30.0
+
 
 class NowPaymentsClient:
-    def __init__(self, api_key: str, base_url: str = "https://api.nowpayments.io/v1", timeout: float = 30.0):
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str = "https://api.nowpayments.io/v1",
+        timeout: float = 30.0,
+        auth_email: str = "",
+        auth_password: str = "",
+        jwt_fallback_ttl_seconds: float = JWT_FALLBACK_TTL_SECONDS,
+        jwt_refresh_skew_seconds: float = JWT_REFRESH_SKEW_SECONDS,
+    ):
         if not api_key:
             raise ValueError("NowPaymentsClient requiere NOWPAYMENTS_API_KEY")
         self._client = httpx.AsyncClient(
@@ -47,6 +86,87 @@ class NowPaymentsClient:
             headers={"x-api-key": api_key},
             timeout=timeout,
         )
+        # v1.6.6 (BUG-01): credenciales del panel para el JWT de GET /payment/.
+        self._auth_email = (auth_email or "").strip()
+        self._auth_password = auth_password or ""
+        self._jwt_token: str | None = None
+        self._jwt_expires_at: float | None = None
+        self._jwt_issued_at: float | None = None
+        self._jwt_fallback_ttl = max(30.0, float(jwt_fallback_ttl_seconds))
+        self._jwt_skew = max(0.0, float(jwt_refresh_skew_seconds))
+        self._jwt_lock = asyncio.Lock()
+
+    # ---------------- JWT (BUG-01) ----------------
+
+    @property
+    def has_jwt_credentials(self) -> bool:
+        return bool(self._auth_email and self._auth_password)
+
+    @staticmethod
+    def _jwt_exp(token: str) -> float | None:
+        """Lee el claim `exp` del payload del JWT (SIN verificar firma: solo
+        metadatos de expiración para saber cuándo renovar). None si ilegible."""
+        try:
+            part = token.split(".")[1]
+            part += "=" * (-len(part) % 4)
+            payload = json.loads(base64.urlsafe_b64decode(part.encode("utf-8")))
+            exp = payload.get("exp")
+            return float(exp) if exp is not None else None
+        except Exception:
+            return None
+
+    def _jwt_valid(self, now: float) -> bool:
+        if not self._jwt_token:
+            return False
+        if self._jwt_expires_at is None:
+            # Sin exp legible: TTL conservador desde la emisión.
+            return now < (self._jwt_issued_at or 0.0) + self._jwt_fallback_ttl
+        return now < self._jwt_expires_at - self._jwt_skew
+
+    async def _get_jwt(self, *, force_refresh: bool = False) -> str:
+        """Devuelve un JWT válido, renovándolo si hace falta.
+
+        - Reutilización: el token cacheado se usa mientras sea válido
+          (exp − skew; fallback 4 min si el claim exp no se pudo leer).
+        - Concurrencia: el Lock serializa: UNA sola petición POST /auth en
+          vuelo; los demás esperan y reutilizan el resultado.
+        - Sin credenciales: NpAuthError con diagnóstico claro (sin secretos).
+        """
+        if not self.has_jwt_credentials:
+            raise NpAuthError(
+                "NOWPayments exige JWT para GET /payment/ y no hay credenciales de "
+                "autenticación configuradas: define NOWPAYMENTS_AUTH_EMAIL y "
+                "NOWPAYMENTS_AUTH_PASSWORD (email y contraseña de la cuenta del "
+                "panel de NOWPayments).",
+                status_code=401,
+            )
+        async with self._jwt_lock:
+            now = time.time()
+            if not force_refresh and self._jwt_valid(now):
+                return self._jwt_token  # type: ignore[return-value]
+            data = await self._request(
+                "POST", "/auth", json_body={"email": self._auth_email, "password": self._auth_password}
+            )
+            token = data.get("token") if isinstance(data, dict) else None
+            if not token or not isinstance(token, str):
+                raise NpAuthError(
+                    "POST /auth de NOWPayments no devolvió un JWT utilizable "
+                    f"(claves recibidas: {sorted(data.keys()) if isinstance(data, dict) else 'respuesta no objetual'}). "
+                    "Revisa NOWPAYMENTS_AUTH_EMAIL / NOWPAYMENTS_AUTH_PASSWORD.",
+                    status_code=None,
+                )
+            self._jwt_token = token
+            self._jwt_expires_at = self._jwt_exp(token)
+            self._jwt_issued_at = now
+            # Diagnóstico SIN secretos: nunca se registra el token.
+            if self._jwt_expires_at:
+                logger.info(
+                    "JWT de NOWPayments renovado (expira en ~%ss)",
+                    max(0, int(self._jwt_expires_at - time.time())),
+                )
+            else:
+                logger.info("JWT de NOWPayments renovado (exp no legible; TTL interno %ss)", int(self._jwt_fallback_ttl))
+            return token
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -56,6 +176,47 @@ class NowPaymentsClient:
             resp = await self._client.request(method, path, params=params, json=json_body)
         except httpx.HTTPError as exc:
             raise NpError(f"Error de conexión con NOWPayments: {exc}") from exc
+        return self._parse_response(resp, method, path)
+
+    async def _request_bearer(self, method: str, path: str, *, params: dict | None = None) -> dict:
+        """v1.6.6 (BUG-01): petición con x-api-key + Authorization: Bearer JWT.
+
+        GET /v1/payment/ exige AMBAS cabeceras (SDK oficial: `bearer: true`).
+        Ante un 401 el JWT se renueva UNA vez y se reintenta UNA vez (patrón
+        oficial del SDK); un 401/403 persistente sube como NpAuthError para
+        que la capa de servicio distinga el fallo de autenticación de la
+        ausencia real de pagos (BUG-03).
+        """
+        token = await self._get_jwt()
+        try:
+            resp = await self._client.request(
+                method, path, params=params, headers={"Authorization": f"Bearer {token}"}
+            )
+        except httpx.HTTPError as exc:
+            raise NpError(f"Error de conexión con NOWPayments: {exc}") from exc
+        if resp.status_code == 401:
+            # Renovación controlada + reintento único (sin bucles infinitos).
+            token = await self._get_jwt(force_refresh=True)
+            try:
+                resp = await self._client.request(
+                    method, path, params=params, headers={"Authorization": f"Bearer {token}"}
+                )
+            except httpx.HTTPError as exc:
+                raise NpError(f"Error de conexión con NOWPayments: {exc}") from exc
+        return self._parse_response(resp, method, path)
+
+    @staticmethod
+    def _parse_response(resp: httpx.Response, method: str, path: str) -> dict:
+        if resp.status_code in (401, 403):
+            try:
+                detail = resp.json()
+                message = detail.get("message") if isinstance(detail, dict) else str(detail)
+            except Exception:
+                message = resp.text[:200]
+            raise NpAuthError(
+                f"NOWPayments {resp.status_code} en {method} {path}: {message}",
+                status_code=resp.status_code,
+            )
         if resp.status_code >= 400:
             try:
                 detail = resp.json()
@@ -186,6 +347,11 @@ class NowPaymentsClient:
         antiguo. Es la vía de verificación SIN IPN: cuando el cliente elige
         la criptomoneda en la página de NOWPayments se crea el pago y esta
         consulta lo localiza sin esperar el webhook.
+
+        v1.6.6 (BUG-01): el endpoint exige x-api-key + Bearer JWT — sin JWT
+        la API real respondía 401 «Authorization header is empty (Bearer
+        JWTtoken is required)». El JWT se gestiona en _get_jwt/_request_bearer
+        (caché, expiración, concurrencia, un reintento ante 401).
         """
         params = {
             "invoiceId": str(invoice_id),
@@ -194,7 +360,7 @@ class NowPaymentsClient:
             "orderBy": "desc",
             "page": 0,
         }
-        data = await self._request("GET", "/payment/", params=params)
+        data = await self._request_bearer("GET", "/payment/", params=params)
         rows = []
         if isinstance(data, dict):
             rows = data.get("data") or []

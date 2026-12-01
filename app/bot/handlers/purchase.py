@@ -578,12 +578,21 @@ async def check_payment(call: CallbackQuery, callback_data: PayCB, bundle, user)
         "cancelled": "ℹ️ El pago expiró o falló. Puedes crear un pedido nuevo.",
         "refunded": "↩️ Pago reembolsado.",
         "sin_factura": "ℹ️ Este pedido no tiene factura asociada.",
-        # v1.2.0: factura alojada aún sin pago iniciado (GET /invoice/{id} no
-        # existe en la API real; el payment_id llega por IPN al elegir moneda).
+        # v1.6.6 (BUG-03): este mensaje SOLO corresponde a una consulta EXITOSA
+        # sin actividad de pago. Un fallo de la pasarela tiene su propio texto.
         "sin_payment_id": "⏳ Todavía no consta actividad de pago. Si ya pagaste, "
                           "inténtalo de nuevo en unos minutos: la actualización "
                           "llega en cuanto el proveedor detecta la transacción.",
-        "error_verificacion": "⚠️ No se pudo verificar ahora; inténtalo más tarde.",
+        # v1.6.6 (BUG-03): un fallo de comunicación (401 sin JWT, 429, red,
+        # timeout, error del proveedor) JAMÁS se presenta como «no hay actividad»:
+        # el cliente no debe volver a pagar por un error de verificación.
+        "error_pasarela": "⚠️ No pudimos verificar tu pago en este momento. "
+                          "Si ya realizaste la transferencia, no vuelvas a pagar. "
+                          "Intenta verificar nuevamente más tarde.",
+        # Compatibilidad con el código anterior a v1.6.6
+        "error_verificacion": "⚠️ No pudimos verificar tu pago en este momento. "
+                              "Si ya realizaste la transferencia, no vuelvas a pagar. "
+                              "Intenta verificar nuevamente más tarde.",
     }.get(outcome, f"Estado actual: {esc(order.status)}")
     # v1.5.0: nombre comercial + «Pagar ahora» si sigue esperando pago con
     # página alojada; cancelación solo si aún se puede cancelar.

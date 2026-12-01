@@ -53,6 +53,11 @@ class Settings(BaseSettings):
     nowpayments_sandbox: bool = True
     nowpayments_ipn_path: str = "/webhook/nowpayments"
     nowpayments_ipn_path_token: str = ""
+    # v1.6.6 (BUG-01): credenciales del PANEL de NOWPayments para obtener el
+    # JWT que exigen los endpoints de listado de pagos (GET /v1/payment/).
+    # El JWT caduca ~5 min (documentación oficial); el cliente lo renueva solo.
+    nowpayments_auth_email: str = ""
+    nowpayments_auth_password: str = ""
 
     # --- Comercio ---
     markup_percent: Decimal = Decimal("100")
@@ -139,8 +144,18 @@ class Settings(BaseSettings):
             problems.append(
                 f"NOWPayments apunta al entorno «{self.nowpayments_environment}» "
                 f"({self.nowpayments_base_url}): la clave API debe haberse generado en ese "
-                "mismo entorno, o la pasarela responderá 403 «Invalid api key»."
-            )
+                "mismo entorno, o la pasarela responderá 403 «Invalid api key».")
+            # v1.6.6 (BUG-01): sin credenciales JWT, el descubrimiento de pagos
+            # (GET /v1/payment/?invoiceId=…) responde 401 «Authorization header
+            # is empty» y el botón «Ya pagué» no puede verificar. Diagnóstico
+            # temprano en el arranque (sin exponer los valores).
+            if not (self.nowpayments_auth_email and self.nowpayments_auth_password):
+                problems.append(
+                    "Falta NOWPAYMENTS_AUTH_EMAIL/NOWPAYMENTS_AUTH_PASSWORD: el "
+                    "descubrimiento de pagos por factura (GET /v1/payment/) exige un "
+                    "JWT de la cuenta del panel y responderá 401. La verificación por "
+                    "IPN y GET /payment/{id} sigue funcionando."
+                )
         # v1.2.0: PUBLIC_BASE_URL es OPCIONAL. Sin dominio público el bot
         # emite pagos directos (POST /v1/payment, con payment_id consultable)
         # y la conciliación funciona por consulta; sin IPN no se usan las

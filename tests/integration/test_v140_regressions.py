@@ -694,6 +694,9 @@ async def test_cliente_np_solo_usa_endpoints_de_lectura_y_factura():
         ("GET", "/payment/"),   # v1.6.0: listado por invoiceId (descubrir sin IPN)
         ("POST", "/invoice"),
         ("POST", "/payment"),
+        # v1.6.6 (BUG-01): obtención del JWT para GET /payment/ (requerido por
+        # la API oficial; NO muta la cuenta: solo emite un token efímero).
+        ("POST", "/auth"),
     }
     for method, path in calls:
         assert (method, path) in allowed, f"endpoint no autorizado: {method} {path}"

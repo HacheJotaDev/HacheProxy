@@ -177,7 +177,13 @@ async def test_descubrimiento_con_api_caida_no_rompe_el_bot(env, monkeypatch):
 
     env.np.list_payments_by_invoice = boom
     await client.press("Ya pagué")
-    assert "Todavía no consta actividad de pago" in client.text()
+    # v1.6.6 (BUG-03): un fallo de la pasarela YA NO se presenta como
+    # «todavía no consta actividad de pago» (eso solo es cierto para una
+    # consulta EXITOSA sin pagos): el cliente ve la advertencia honesta y
+    # no vuelve a pagar por un error de verificación.
+    assert "No pudimos verificar tu pago" in client.text()
+    assert "no vuelvas a pagar" in client.text()
+    assert "Todavía no consta actividad de pago" not in client.text()
     async with env.sm() as session:
         orders = list((await session.execute(select(Order))).scalars())
         assert orders and orders[0].status == "awaiting_payment"

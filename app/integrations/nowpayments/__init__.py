@@ -8,6 +8,7 @@ from app.integrations.nowpayments.ipn import (
 )
 from app.integrations.nowpayments.mock import MockNowPaymentsClient
 from app.integrations.nowpayments.schemas import (
+    NpAuthError,
     NpCurrencies,
     NpError,
     NpParseError,
@@ -22,6 +23,7 @@ __all__ = [
     "canonical_body",
     "compute_ipn_signature",
     "verify_ipn_signature",
+    "NpAuthError",
     "NpCurrencies",
     "NpError",
     "NpParseError",
