@@ -28,36 +28,42 @@ async def test_panel_principal_y_todas_las_secciones(env, monkeypatch):
     assert admin.has_button("Panel de administración")
     await admin.send("/admin")
 
-    # v1.6.3: /admin abre directamente el dashboard (sin pantalla-título)
-    assert "Dashboard" in admin.text()
-    assert "Ingresos" in admin.text()
-    assert "Saldo proveedor" in admin.text()
+    # v1.8.0: /admin abre el dashboard en lenguaje llano (sin «Dashboard»
+    # ni «Ingresos/Bruto/Neto»: Dinero · Tienda · Por atender).
+    assert "Panel de administración" in admin.text()
+    assert "Ganancia de hoy" in admin.text()
+    assert "Saldo del proveedor" in admin.text()
 
-    # v1.6.5: «Catálogo» y «Precios» son UNA sección — productos (con su
-    # costo y su precio) y el ajuste del precio automático conviven.
+    # v1.8.0: la lista de productos es UN botón por producto; la FICHA
+    # concentra costo, precio, ganancia y las dos acciones posibles.
     await admin.press("Productos y precios")
-    assert "Productos y precios" in admin.text()
-    await admin.press("Deshabilitar")
-    assert "❌" in admin.text()
-    await admin.press("Habilitar")
-    assert "✅" in admin.text()
+    assert "Toca un producto" in admin.text()
+    await admin.press("Residencial Lite")
+    assert "Tu costo" in admin.text()
+    assert "Ganancia por unidad" in admin.text()
+    await admin.press("Pausar venta")
+    assert "Pausado" in admin.text()
+    await admin.press("Activar venta")
+    assert "En venta" in admin.text()
+    await admin.press("‹ Productos")
     await admin.press("Precio automático")
     assert "Recargo global" in admin.text()
     await admin.press("Incluir comisiones")
     assert "Recargo global" in admin.text()
 
     # v1.6.5: Exportar, Mantenimiento y Auditoría desaparecieron del panel;
-    # los controles de sistema viven directos en el dashboard.
+    # v1.8.0: «Credenciales» también (los diagnósticos del pre-vuelo).
     await admin.press("‹ Productos")
     await admin.press("‹ Panel")
     assert not admin.has_button("Mantenimiento")
     assert not admin.has_button("Exportar")
     assert not admin.has_button("Auditoría")
     assert not admin.has_button("🧮 Precios")
-    assert admin.has_button("Aprovisionamiento")
-    assert admin.has_button("Credenciales")
+    assert not admin.has_button("Credenciales")
+    assert admin.has_button("ventas")  # «▶ Activar ventas» / «⏸ Pausar ventas»
 
-    # El REGISTRO de auditoría se sigue escribiendo (solo salió el visor).
+    # El REGISTRO de auditoría se sigue escribiendo (el pausar/activar de
+    # la ficha también queda auditado).
     from app.services import audit as audit_service
 
     async with env.sm() as session:
@@ -127,15 +133,18 @@ async def test_admin_precio_de_venta_directo_por_producto(env, monkeypatch):
     cost, unit = first.cost_cents, first.unit
 
     await admin.press("Productos y precios")
-    # La lista muestra MI costo y MI precio de venta (auto = costo + recargo).
-    assert f"Costo ${cost / 100:.2f}/{unit}" in admin.text()
-    assert f"Venta ${(2 * cost) / 100:.2f}/{unit} (auto)" in admin.text()
-    await admin.press("Precio")
-    assert f"Tu costo: ${cost / 100:.2f}/{unit} (verificado)" in admin.text()
-    assert "Precio actual: $0.80/GB (automático: costo + recargo)" in admin.text()
+    # v1.8.0: la lista muestra el precio de venta en el botón del producto;
+    # el costo y la ganancia viven en la FICHA.
+    await admin.press("Residencial Lite")
+    assert f"Tu costo: ${cost / 100:.2f}/{unit}" in admin.text()
+    assert f"Precio de venta: ${(2 * cost) / 100:.2f}/{unit} (automático)" in admin.text()
+    assert f"Ganancia por unidad: ${cost / 100:.2f}" in admin.text()
+    await admin.press("Cambiar precio")
+    assert f"Tu costo: ${cost / 100:.2f}/{unit}" in admin.text()
+    assert f"Precio actual: ${(2 * cost) / 100:.2f}/{unit} (automático: costo + recargo)" in admin.text()
     # v1.7.0: editor por botones — stepper ➕$0.10 → $0.90 exacto
     await admin.press("➕$0.10")
-    assert "Precio actual: $0.90/GB (tu precio directo)" in admin.text()
+    assert f"Precio actual: ${cost / 100 * 2 + 0.10:.2f}/{unit} (tu precio)" in admin.text()
 
     async with env.sm() as session:
         product = (await session.execute(select(Product).order_by(Product.id))).scalars().first()
@@ -146,6 +155,10 @@ async def test_admin_precio_de_venta_directo_por_producto(env, monkeypatch):
     async with env.sm() as session:
         product = (await session.execute(select(Product).order_by(Product.id))).scalars().first()
         assert product.price_override_cents is None
+
+    # Y «‹ Volver al producto» regresa a la ficha actualizada
+    await admin.press("‹ Volver al producto")
+    assert "Ganancia por unidad" in admin.text()
 
 
 async def test_admin_clientes_suspension_y_reactivacion_regresion_bug102(env, monkeypatch):
@@ -264,19 +277,16 @@ async def test_admin_gate_directo_en_el_panel(env, monkeypatch):
     await admin.start()
     await admin.send("/admin")
 
-    live_before = "ON" in admin.text()
-    await admin.press("Aprovisionamiento")
-    assert admin.answers_with("Aprovisionamiento real: " + ("OFF" if live_before else "ON"))
+    live_before = admin.has_button("Pausar ventas")
+    await admin.press("ventas")
+    assert admin.answers_with("Ventas " + ("pausadas" if live_before else "activadas"))
     # v1.1.1: reactivar el gate con proveedor/pasarela simulados avisa de que
     # la puerta comercial bloqueará las ventas en producción.
-    await admin.press("Aprovisionamiento")
-    if live_before:
-        assert admin.answers_with("Gate ON")
-    else:
-        assert admin.answers_with("Aprovisionamiento real: ON")
+    await admin.press("ventas")
+    assert admin.answers_with("Ventas activadas")
     # Se restaura el estado original
-    await admin.press("Aprovisionamiento")
-    assert admin.answers_with("Aprovisionamiento real: " + ("OFF" if live_before else "ON"))
+    await admin.press("ventas")
+    assert admin.answers_with("Ventas " + ("pausadas" if live_before else "activadas"))
 
 
 async def test_admin_navegacion_corta_entrada_pendiente(env, monkeypatch):
@@ -289,9 +299,11 @@ async def test_admin_navegacion_corta_entrada_pendiente(env, monkeypatch):
 
     # Abre un editor por botones…
     await admin.press("Productos y precios")
-    await admin.press("Precio")
+    await admin.press("Residencial Lite")      # ficha
+    await admin.press("Cambiar precio")        # editor por botones
     # …pero navega fuera sin cambiar nada
-    await admin.press("‹ Productos y precios")
+    await admin.press("‹ Volver al producto")
+    await admin.press("‹ Productos")
     assert "Productos y precios" in admin.text()
 
     # El siguiente texto NO se aplica como valor de ajuste
@@ -314,7 +326,7 @@ async def test_admin_ve_pedidos_y_clientes_con_datos(env, monkeypatch):
     admin = await make_client(env, monkeypatch, ADMIN_TG)
     await admin.start()
     await admin.send("/admin")
-    assert "completed: 1" in admin.text()
+    assert "1 completado" in admin.text()
 
     await admin.press("Clientes")
     assert "808" in admin.text()

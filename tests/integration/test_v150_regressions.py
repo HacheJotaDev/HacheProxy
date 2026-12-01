@@ -183,7 +183,7 @@ async def test_menu_cliente_exacto_y_panel_solo_para_admins(env, monkeypatch):
     await admin.start()
     assert admin.has_button("Panel de administración")
     await admin.press("Panel de administración")
-    assert "Dashboard" in admin.text()
+    assert "Panel de administración" in admin.text()
     await admin.press("Volver al menú del cliente")
     assert _button_rows(admin) == [
         ["🛒 Comprar proxies", "📦 Mis proxies"],

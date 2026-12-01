@@ -4,15 +4,23 @@ actualización del bot (/updateBot).
 Protección: filtro AdminFilter (autorización por ID de Telegram) aplicado a
 mensajes Y callbacks de este router. Toda acción queda en audit_logs.
 
+v1.8.0 — DASHBOARD CLARO Y SIN CREDENCIALES:
+- El dashboard se reescribe en lenguaje llano: Dinero (ganancia de hoy y
+  del mes + pedidos), Tienda (vendiendo/pausada, versión, saldo del
+  proveedor, productos) y Por atender (solo lo pendiente). Fuera el trío
+  «Ingresos/Bruto/Neto» repetido tres veces y los tecnicismos
+  («aprovisionamiento», «umbral», «modo proveedor»).
+- El botón «🔐 Credenciales» y su pantalla de diagnóstico se ELIMINAN
+  (petición del propietario): el pre-vuelo de «Activar ventas» muestra sus
+  bloques en pantalla, sin sección dedicada.
+- «Aprovisionamiento» pasa a llamarse VENTAS y el botón muestra la ACCIÓN
+  («▶ Activar ventas» / "⏸ Pausar ventas"), no el estado técnico.
+
 v1.7.0 — TODO POR BOTONES:
-- Los cuatro ajustes del precio automático (recargo global, comisión,
-  beneficio mínimo, suelo de precio) se cambian con steppers y presets:
-  cada toque se guarda al instante y re-renderiza el editor. Se elimina el
-  flujo FSM «Envía el recargo global en %»: el panel ya no pide teclear
-  NADA (BUG-F).
+- Los ajustes del precio automático se cambian con steppers y presets:
+  cada toque se guarda al instante y re-renderiza el editor.
 - /updateBot: buscar/instalar/reiniciar el bot desde GitHub, por botones y
   con confirmación (secciones «update»: check/install/go/restart/restart_go).
-- El dashboard muestra la versión instalada y lleva el botón «♻️ Actualizar».
 - La entrada FSM queda reducida a la recuperación de payment_id de
   NOWPayments (única pieza que REQUIERE un dato que solo existe en el panel
   externo de la pasarela; ver admin_ops.py).
@@ -64,17 +72,17 @@ router.callback_query.filter(AdminFilter())
 
 
 def _admin_kb(pending: int = 0, live: bool = False) -> InlineKeyboardMarkup:
-    """v1.7.0: panel limpio con actualización integrada — tres secciones
-    (Alertas, Productos y precios, Clientes), controles de sistema en el
-    dashboard, «♻️ Actualizar bot» y salida al menú del cliente."""
+    """v1.8.0: panel limpio — Alertas, Productos y precios, Clientes,
+    interruptor de VENTAS (muestra la acción, no el estado), «♻️ Actualizar
+    bot» y salida al menú del cliente. El botón «Credenciales» se eliminó
+    (v1.8.0): los diagnósticos los muestra el pre-vuelo de ventas."""
     alerts = f"🚨 Alertas · {pending}" if pending else "🚨 Alertas"
     return kb([
         [btn(alerts, AdminCB(section="incidents").pack()),
          btn("🛒 Productos y precios", AdminCB(section="catalog").pack())],
         [btn("👥 Clientes", AdminCB(section="clients").pack())],
-        [btn("🔁 Aprovisionamiento: " + ("ON → OFF" if live else "OFF → ON"),
-             AdminCB(section="system", action="toggle_live").pack()),
-         btn("🔐 Credenciales", AdminCB(section="system", action="test_auth").pack())],
+        [btn("⏸ Pausar ventas" if live else "▶ Activar ventas",
+             AdminCB(section="system", action="toggle_live").pack())],
         [btn("♻️ Actualizar bot", AdminCB(section="update", action="check").pack())],
         [btn("« Volver al menú del cliente", AdminCB(section="exit").pack())],
     ])
@@ -86,21 +94,22 @@ def _panel_kb() -> InlineKeyboardMarkup:
 
 
 async def _dashboard(bundle) -> tuple[str, InlineKeyboardMarkup]:
-    """v1.7.0: dashboard-tarjeta con la versión instalada visible."""
+    """v1.8.0: dashboard en lenguaje llano — tres tarjetas:
+
+    💰 Dinero      → ganancia de hoy y del mes + pedidos en palabras.
+    🚦 Tienda      → vendiendo/pausada, versión, saldo del proveedor y
+                     productos a la venta (sin «umbral» ni «modo proveedor»;
+                     el saldo bajo avisa con ⚠️).
+    📌 Por atender → SOLO lo pendiente; si no hay nada, «✅ Todo al día».
+
+    Fuera el trío «Ingresos/Bruto/Neto» repetido tres veces (v1.7.0): el
+    dueño quiere saber CUÁNTO GANA, no la contabilidad interna.
+    """
     session = bundle.session
     now = datetime.now(timezone.utc)
     today = now.replace(hour=0, minute=0, second=0, microsecond=0)
     sums_today = await ledger.sums_by_type(session, today)
-    sums_week = await ledger.sums_by_type(session, today - timedelta(days=7))
     sums_month = await ledger.sums_by_type(session, today - timedelta(days=30))
-
-    def _periodo(label: str, sums) -> str:
-        revenue = sums["revenue"]["credit"] - sums["revenue"]["debit"]
-        return (
-            f"{label}: Ingresos {fmt_usd(revenue)} · "
-            f"Bruto {fmt_usd(ledger.gross_profit_cents(sums))} · "
-            f"Neto {fmt_usd(ledger.net_profit_cents(sums))}"
-        )
 
     res = await session.execute(select(Order.status, func.count(Order.id)).group_by(Order.status))
     status_counts = {status: int(cnt) for status, cnt in res.all()}
@@ -116,28 +125,63 @@ async def _dashboard(bundle) -> tuple[str, InlineKeyboardMarkup]:
     open_abuse = await abuse_service.open_reports(session, limit=5)
     pending = len(reviews) + len(stale) + len(open_tickets) + len(open_abuse)
 
-    orders_line = " · ".join(f"{k}: {v}" for k, v in status_counts.items() if v) or "sin pedidos todavía"
-    resumen = box("📊 Dashboard", [
-        _periodo("Hoy", sums_today),
-        _periodo("7 días", sums_week),
-        _periodo("30 días", sums_month),
-    ])
-    mock_provider = bundle.settings.hproxy_api_mode == "mock"
-    estado = box("🚦 Estado", [
-        f"Versión instalada: v{updater.local_version()}",
-        f"Aprovisionamiento real: {'✅ ON' if live else '⛔ OFF'}",
-        f"Modo proveedor: {'SIMULADO (catálogo DEMO)' if mock_provider else 'live (comercial)'}",
-        f"Saldo proveedor: {fmt_usd(balance) if balance is not None else '—'} (umbral {fmt_usd(threshold)})",
-        f"Catálogo: {counts['available']} disponibles · {counts['enabled']} a la venta",
+    # ── 💰 Dinero ─────────────────────────────────────────────────────
+    ORDER_ES = {
+        "completed": ("completado", "completados"),
+        "cancelled": ("cancelado", "cancelados"),
+        "awaiting_payment": ("esperando pago", "esperando pago"),
+        "failed": ("fallido", "fallidos"),
+        "review": ("en revisión", "en revisión"),
+        "paid": ("pagado", "pagados"),
+        "provisioning": ("en proceso", "en proceso"),
+        "refunded": ("reembolsado", "reembolsados"),
+    }
+    orders_line = " · ".join(
+        f"{v} {ORDER_ES.get(k, (k, k))[v > 1]}" for k, v in status_counts.items() if v
+    ) or "ninguno todavía"
+    dinero = box("💰 Dinero", [
+        f"Ganancia de hoy: {fmt_usd(ledger.net_profit_cents(sums_today))}",
+        f"Ganancia del mes: {fmt_usd(ledger.net_profit_cents(sums_month))}",
         f"Pedidos: {orders_line}",
     ])
-    pendiente = box("📌 Pendiente", [
-        f"Pedidos en revisión: {len(reviews)}",
-        f"Tickets abiertos: {len(open_tickets)}",
-        f"Reportes de abuso: {len(open_abuse)}",
-        f"Pagos antiguos sin confirmar: {len(stale)}",
+
+    # ── 🚦 Tienda ─────────────────────────────────────────────────────
+    mock_provider = bundle.settings.hproxy_api_mode == "mock"
+    if not live:
+        shop_state = "⛔ Pausada — no se aceptan pedidos"
+    elif mock_provider:
+        shop_state = "⚠️ Vendiendo en modo DEMO (proveedor simulado)"
+    else:
+        shop_state = "✅ Vendiendo normalmente"
+    if balance is not None and balance < threshold:
+        saldo = f"Saldo del proveedor: {fmt_usd(balance)} ⚠️ (mínimo {fmt_usd(threshold)})"
+    else:
+        saldo = f"Saldo del proveedor: {fmt_usd(balance) if balance is not None else '—'} ✅"
+    tienda = box("🚦 Tienda", [
+        f"Estado: {shop_state}",
+        f"Versión: v{updater.local_version()}",
+        saldo,
+        f"Productos a la venta: {counts['enabled']} de {counts['available']}",
     ])
-    text = f"{resumen}\n\n{SEP}\n\n{estado}\n\n{SEP}\n\n{pendiente}"
+
+    # ── 📌 Por atender ────────────────────────────────────────────────
+    pend_items: list[str] = []
+    if len(reviews):
+        pend_items.append(f"🔍 Pedidos en revisión: {len(reviews)}")
+    if len(stale):
+        pend_items.append(f"⏳ Pagos sin confirmar: {len(stale)}")
+    if len(open_tickets):
+        pend_items.append(f"🛟 Tickets abiertos: {len(open_tickets)}")
+    if len(open_abuse):
+        pend_items.append(f"🚩 Reportes de abuso: {len(open_abuse)}")
+    if not pend_items:
+        pend_items = ["✅ Todo al día"]
+    pendiente = box("📌 Por atender", pend_items)
+
+    text = (
+        "<b>🛠 Panel de administración</b>\n\n"
+        f"{dinero}\n\n{SEP}\n\n{tienda}\n\n{SEP}\n\n{pendiente}"
+    )
     return text, _admin_kb(pending, live)
 
 

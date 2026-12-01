@@ -182,35 +182,33 @@ async def test_verify_gateway_auth_403_con_diagnostico_de_entorno(env):
         assert (await session.execute(select(func.count(Payment.id)))).scalar_one() == 0
 
 
-async def test_boton_admin_probar_credenciales_solo_lectura(env, monkeypatch):
-    """Panel: «Probar credenciales» muestra entorno y resultado sin claves."""
+async def test_boton_credenciales_eliminado_y_pre_vuelo_vivo(env, monkeypatch):
+    """v1.8.0: el botón «Credenciales» y su pantalla se eliminaron (petición
+    del propietario). La validación de solo lectura sigue existiendo COMO
+    SERVICIO (verify_gateway_auth) para el pre-vuelo de «Activar ventas»."""
     await seed_catalog(env)
     env.settings.nowpayments_api_key = FAKE_KEY
     admin = await make_client(env, monkeypatch, 999)
     await admin.start()
     await admin.send("/admin")
 
-    # Caso sano: autenticación correcta, entorno y modo visibles
-    # (v1.6.5: «Credenciales» vive directo en el dashboard)
-    await admin.press("Credenciales")
-    assert "Prueba de credenciales (solo lectura)" in admin.text()
-    assert "✅ autenticación correcta" in admin.text()
-    assert "sandbox" in admin.text()
-    assert "api-sandbox.nowpayments.io" in admin.text()
-    assert "nunca se muestra" in admin.text()
-    assert "no se crea ninguna factura" in admin.text()
-    # v1.2.0: la pasarela simulada queda etiquetada como tal
-    assert "SIMULADA (mock)" in admin.text()
-    assert FAKE_KEY not in admin.raw_text()
+    assert not admin.has_button("Credenciales")
 
-    # Caso 403 (incidente real): rechazo clasificado
+    # El servicio de diagnóstico sigue intacto (solo lectura, sin exponer
+    # la clave) y clasifica un rechazo real.
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        result = await bundle.payments.verify_gateway_auth()
+    assert result["ok"] is True
+    assert FAKE_KEY not in str(result)
+
     env.container.np = RejectingNp(403)
-    await admin.press("Repetir prueba")
-    assert "⛔ rechazada (HTTP 403)" in admin.text()
-    assert "rechazó la consulta de solo lectura" in admin.text()
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        result = await bundle.payments.verify_gateway_auth()
+    assert result["status"] == "auth_error"
+    assert FAKE_KEY not in str(result)
     assert FAKE_KEY not in admin.raw_text()
-    # Sin HPROXY_API_KEY el proveedor queda identificado como sin clave real
-    assert "sin clave real configurada" in admin.text()
 
     # Y no se creó ninguna factura en toda la comprobación
     async with env.sm() as session:

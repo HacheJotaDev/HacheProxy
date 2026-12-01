@@ -357,6 +357,8 @@ async def test_producto_irrecuperable_permanece_pendiente_con_causa(env, monkeyp
     async with env.sm() as session:
         bundle = env.container.bundle(session)
         assert (await bundle.catalog.sync_catalog(env.hp))["ok"]
+        lite = await bundle.catalog.get_by_provider_id("residential-lite")
+        lite.enabled = True   # el resto del test: lite en venta pero sin costo
         await session.commit()
 
     env.hp.fail_quote_products = {"residential-lite"}
@@ -391,19 +393,23 @@ async def test_producto_irrecuperable_permanece_pendiente_con_causa(env, monkeyp
     env.hp.product_options = real_options
     env.hp.fail_quote_products = set()
 
-    # El panel muestra el producto con su causa exacta (sin re-verificar:
-    # la causa persistida del intento fallido es la que debe verse).
+    # v1.8.0: el panel muestra el producto SIN precio (sin costo no hay
+    # venta) y la ficha conserva la causa persistida; el informe de costos
+    # con la causa vive a nivel de servicio.
     admin = await make_client(env, monkeypatch, 999)
     await admin.start()
     await admin.send("/admin")
     await admin.press("Productos y precios")
-    assert "Costo pendiente de verificar" in admin.text()
-    await admin.press("Informe de costos")
-    # El informe se parte en varios mensajes (límite de Telegram): se busca
-    # en todas las pantallas enviadas.
-    assert admin.visible("Residencial Lite (demo)")
-    assert admin.visible("Error de verificación")
-    assert admin.visible("price door caído")
+    assert not admin.has_button("Informe de costos")
+    assert admin.has_button("sin precio")
+    await admin.press("Residencial Lite")
+    assert "Tu costo: pendiente de verificar" in admin.text()
+    assert "$0.00" not in admin.text()
+    # La causa exacta sigue en la base (persistida, no re-verificada)
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        lite = await bundle.catalog.get_by_provider_id("residential-lite")
+        assert "price door caído" in (lite.meta or {}).get("cost_verification_error", "")
     env.hp.quote_price = real_quote
     env.hp.product_options = real_options
 
@@ -412,27 +418,32 @@ async def test_producto_irrecuperable_permanece_pendiente_con_causa(env, monkeyp
 
 
 async def test_informe_de_costos_completo_funciona(env, monkeypatch):
-    """Informe completo verificado: verificados + pendientes con causa."""
+    """v1.8.0: el informe de costos salió del panel; el SERVICIO sigue
+    entregando el informe completo: verificados + pendientes con causa y
+    estado real — sin inventar ningún $0.00."""
     await seed_catalog(env)
     admin = await make_client(env, monkeypatch, 999)
     await admin.start()
     await admin.send("/admin")
     await admin.press("Productos y precios")
-    informe_desde = len(admin.screens)
-    await admin.press("Informe de costos")
-    # El informe se parte en varios mensajes (límite de Telegram): se busca
-    # en todas las pantallas enviadas. Los 11 productos, verificados o
-    # pendientes con causa — sin inventar ningún $0.00. (v1.6.3: el dashboard
-    # puede mostrar $0.00 de caja vacía — cero REAL, no inventado.)
-    assert admin.visible("Residencial Lite (demo)")
-    assert admin.visible("Costo revendedor: $0.40/GB")
-    assert admin.visible("Precio público del proveedor: $0.55/GB")
-    assert admin.visible("USA/30d")          # línea de variación país/periodo
-    assert admin.visible("ISP dedicado por IP (demo)")
+    assert not admin.has_button("Informe de costos")
+
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        report = await bundle.catalog.costs_report(env.hp)
+    # Los 11 productos del mock, verificados o pendientes con causa.
+    assert len(report) == 11
+    lite = next(r for r in report if r.provider_product_id == "residential-lite")
+    assert lite.cost_cents == 40
+    assert lite.list_cents == 55
+    assert lite.unit == "GB"
+    assert lite.min_quantity >= 1
+    # Variaciones país/periodo del price-list oficial en algún producto.
+    assert sum(len(r.variations) for r in report) >= 1
+    assert any(v.country for r in report for v in r.variations)
     # El parque retirado/aparcado aparece con su estado real.
-    assert admin.visible("retired") or admin.visible("parked") or admin.visible("sin disponibilidad")
-    for screen_text in admin.screens[informe_desde:]:
-        assert "$0.00" not in (screen_text.get("text") or "")
+    assert any(r.state in ("retired", "parked") or not r.available for r in report)
+    assert all(r.cost_cents != 0 for r in report)
 
 
 async def test_script_de_monedas_con_respuesta_real(monkeypatch, capsys):

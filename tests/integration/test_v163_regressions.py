@@ -33,29 +33,29 @@ async def test_admin_abre_directo_el_dashboard(env, monkeypatch):
     await admin.send("/admin")
 
     # Sin pantalla-título intermedia: datos desde el primer mensaje.
-    assert "Dashboard" in admin.text()
-    assert "Panel de administración" not in admin.text()
+    # (v1.8.0: el dashboard va en lenguaje llano — Dinero · Tienda · Por atender)
+    assert "Panel de administración" in admin.text()
+    assert "Ganancia de hoy" in admin.text()
     # Estilo caja: tarjetas con marco.
     assert "╭───✦" in admin.raw_text()
     assert "╰───✦" in admin.raw_text()
-    assert "Ingresos" in admin.text()
-    assert "Pendiente" in admin.text()
+    assert "Dinero" in admin.text()
+    assert "Por atender" in admin.text()
 
     # v1.6.5: panel limpio — tres secciones a un clic.
     for seccion in ("Alertas", "Productos y precios", "Clientes"):
         assert admin.has_button(seccion), seccion
     # Lo innecesario desapareció; lo esencial vive directo en el dashboard.
-    for fuera in ("🧮 Precios", "🗂 Catálogo", "Mantenimiento", "Exportar", "Auditoría"):
+    for fuera in ("🧮 Precios", "🗂 Catálogo", "Mantenimiento", "Exportar", "Auditoría", "Credenciales"):
         assert not admin.has_button(fuera), fuera
-    assert admin.has_button("Aprovisionamiento")
-    assert admin.has_button("Credenciales")
+    assert admin.has_button("ventas")  # «▶ Activar ventas» / «⏸ Pausar ventas"
 
     # Y el panel sigue siendo exclusivo de admins.
     client = await make_client(env, monkeypatch, 111)
     await client.start()
     assert not client.has_button("Alertas")
     assert not client.has_button("Mantenimiento")
-    assert not client.has_button("Aprovisionamiento")
+    assert not client.has_button("ventas")
 
 
 async def test_alertas_lleva_el_numero_de_pendientes(env, monkeypatch):
@@ -132,8 +132,8 @@ async def test_sincronizar_y_modo_en_sitio_unico(env, monkeypatch):
     admin = await make_client(env, monkeypatch, 999)
     await admin.start()
     await admin.press("Panel de administración")
-    assert "Dashboard" in admin.text()
-    assert "SIMULADO" in admin.text()
+    assert "Panel de administración" in admin.text()
+    assert "modo DEMO" in admin.text()   # proveedor simulado, en llano
     assert not admin.has_button("Mantenimiento")
 
     await admin.press("Productos y precios")

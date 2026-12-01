@@ -220,17 +220,17 @@ async def test_toggle_live_prevuelo_en_produccion_bloquea_sin_credenciales(env, 
     await admin.start()
     await admin.send("/admin")
     # El gate arranca ON (fixture): apagar no requiere pre-vuelo
-    # (v1.6.5: el interruptor vive directo en el dashboard)
-    await admin.press("Aprovisionamiento")
-    assert admin.answers_with("Aprovisionamiento real: OFF")
-    # Activarlo con la pasarela rota: pre-vuelo fallido, el gate NO se activa
-    await admin.press("Aprovisionamiento")
-    assert admin.answers_with("Pre-vuelo fallido")
-    assert "Pre-vuelo comercial fallido" in admin.text()
+    # (v1.8.0: el interruptor muestra la ACCIÓN: «⏸ Pausar ventas»)
+    await admin.press("ventas")
+    assert admin.answers_with("Ventas pausadas")
+    # Activarlas con la pasarela rota: pre-vuelo fallido, NO se activan
+    await admin.press("ventas")
+    assert admin.answers_with("No se pudieron activar")
+    assert "Ventas NO activadas" in admin.text()
     assert "HTTP 403" in admin.text()
-    # v1.6.5: el estado del gate se ve en el dashboard (sin Mantenimiento)
+    # v1.8.0: el estado se ve en el dashboard en llano («Pausada»)
     await admin.press("‹ Panel")
-    assert "⛔ OFF" in admin.text()
+    assert "Pausada" in admin.text()
 
 
 async def test_toggle_live_prevuelo_pasa_con_integraciones_sanos(env, monkeypatch):
@@ -242,10 +242,10 @@ async def test_toggle_live_prevuelo_pasa_con_integraciones_sanos(env, monkeypatc
     admin = await make_client(env, monkeypatch, 999)
     await admin.start()
     await admin.send("/admin")
-    await admin.press("Aprovisionamiento")  # OFF
-    assert admin.answers_with("Aprovisionamiento real: OFF")
-    await admin.press("Aprovisionamiento")  # pre-vuelo (mock hproxy get_me ok) → ON
-    assert admin.answers_with("Aprovisionamiento real: ON")
+    await admin.press("ventas")  # OFF
+    assert admin.answers_with("Ventas pausadas")
+    await admin.press("ventas")  # pre-vuelo (mock hproxy get_me ok) → ON
+    assert admin.answers_with("Ventas activadas")
 
 
 async def test_cotizacion_live_obligatoria_sin_caida_a_costo_sincronizado(env):
@@ -297,19 +297,17 @@ async def test_catalogo_comercial_sin_etiquetas_ficticias(env, monkeypatch):
     assert "no acepta pagos" in client.text()
 
 
-async def test_dashboard_muestra_modo_y_credenciales_muestran_entorno(env, monkeypatch):
-    """v1.6.5: sin Mantenimiento, el dashboard muestra lo esencial del
-    proveedor (modo SIMULADO/comercial y saldo) y el detalle de la pasarela
-    vive en «Credenciales»."""
+async def test_dashboard_muestra_modo_y_saldo_en_llano(env, monkeypatch):
+    """v1.8.0: el dashboard muestra el modo del proveedor en llano («modo
+    DEMO») y el saldo; la pantalla de «Credenciales» se eliminó (los
+    diagnósticos los muestra el pre-vuelo de ventas)."""
     await seed_catalog(env)
     admin = await make_client(env, monkeypatch, 999)
     await admin.start()
     await admin.send("/admin")
-    assert "SIMULADO" in admin.text()
-    assert "Saldo proveedor" in admin.text()
-    await admin.press("Credenciales")
-    assert "Pasarela NOWPayments" in admin.text()
-    assert "api-sandbox.nowpayments.io" in admin.text()
+    assert "modo DEMO" in admin.text()
+    assert "Saldo del proveedor" in admin.text()
+    assert not admin.has_button("Credenciales")
 
 
 async def test_sin_monedas_configuradas_la_compra_funciona(env, monkeypatch):

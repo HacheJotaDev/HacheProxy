@@ -77,7 +77,8 @@ async def test_precio_directo_es_exacto_en_la_cotizacion(env, monkeypatch):
     await admin.start()
     await admin.send("/admin")
     await admin.press("Productos y precios")
-    await admin.press("Precio")  # editor por botones (v1.7.0)
+    await admin.press("Residencial Lite")      # ficha (v1.8.0)
+    await admin.press("Cambiar precio")         # editor por botones
     await admin.press("➕$0.10")  # automático $0.80 → $0.90 directo
 
     client = await make_client(env, monkeypatch, 902)
@@ -99,17 +100,18 @@ async def test_precio_por_debajo_del_costo_se_marca_y_sigue_siendo_exacto(env, m
     await admin.start()
     await admin.send("/admin")
     await admin.press("Productos y precios")
-    await admin.press("Precio")  # editor por botones (v1.7.0)
+    await admin.press("Residencial Lite")      # ficha (v1.8.0)
+    await admin.press("Cambiar precio")         # editor por botones
     await admin.press("➖$0.50")   # $0.80 → $0.30
     await admin.press("➖$0.10")   # → $0.20
     await admin.press("➖$0.10")   # → $0.10
 
-    # El Catálogo marca la venta por debajo del costo.
-    await admin.press("‹ Productos y precios")
+    # La FICHA marca la venta por debajo del costo (v1.8.0).
+    await admin.press("‹ Volver al producto")
+    assert "Vas PERDIENDO" in admin.text()
+    await admin.press("‹ Productos")
     await admin.press("‹ Panel")
     await admin.press("Productos y precios")
-    assert "⚠️ por debajo del costo" in admin.text()
-
     # Y el cliente paga exactamente $0.10/GB.
     client = await make_client(env, monkeypatch, 903)
     await client.start()
@@ -136,7 +138,10 @@ async def test_panel_sin_funciones_muertas(env, monkeypatch):
     await admin.press("‹ Productos")
     assert not admin.has_button("Recargo")
     assert admin.has_button("Precio")
-    # La lista muestra mi costo y mi venta, no el precio público ajeno.
-    assert "Costo $0.40/GB" in admin.text()
-    assert "Venta $0.80/GB (auto)" in admin.text()
+    # v1.8.0: la lista muestra el precio de venta en el botón del producto
+    # (sin el precio público ajeno); el costo vive en la ficha.
+    assert admin.has_button("$0.80/GB")
     assert "público" not in admin.text()
+    await admin.press("Residencial Lite")
+    assert "Tu costo: $0.40/GB" in admin.text()
+    assert "Ganancia por unidad: $0.40" in admin.text()

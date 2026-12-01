@@ -217,40 +217,55 @@ async def test_informe_no_inventa_lo_no_verificado(env):
 
 
 async def test_informe_de_costos_en_el_panel(env, monkeypatch):
-    """Catálogo → «Informe de costos»: tabla real contra el proveedor."""
+    """v1.8.0: el botón «Informe de costos» salió del panel (una pantalla
+    menos). El informe COMPLETO sigue disponible a nivel de servicio
+    (catálogo/auditoría) con los mismos datos reales."""
     await seed_catalog(env)
     admin = await make_client(env, monkeypatch, ADMIN_TG)
     await admin.start()
     await admin.send("/admin")
     await admin.press("Productos y precios")
-    await admin.press("Informe de costos")
-    text = admin.text()
-    assert "Informe de costos comerciales" in text
-    assert "Costo revendedor: $0.40/GB" in text
-    assert "Precio público del proveedor: $0.55/GB" in text
-    assert "residential-lite" in text
-    # Variaciones de país/periodo del producto por dirección:
-    assert "USA/30d" in text
-    assert "solo lectura" in text
+    assert not admin.has_button("Informe de costos")
+
+    # El informe a nivel de servicio sigue intacto y verificado
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        report = await bundle.catalog.costs_report(env.hp)
+    lite = next(r for r in report if r.provider_product_id == "residential-lite")
+    assert lite.cost_cents == 40
+    assert lite.list_cents == 55
+    assert lite.unit == "GB"
 
 
 async def test_catalogo_admin_muestra_precio_pendiente(env, monkeypatch):
-    """Sin verificar: el catálogo muestra «Costo pendiente de verificar»."""
+    """Sin verificar: el botón del producto avisa «sin precio» y la ficha
+    muestra el costo pendiente — nunca $0.00. Tras verificar (servicio, como
+    el scheduler), el precio aparece."""
     async with env.sm() as session:
         bundle = env.container.bundle(session)
         assert (await bundle.catalog.sync_catalog(env.hp))["ok"]
+        lite = await bundle.catalog.get_by_provider_id("residential-lite")
+        lite.enabled = True   # en venta, pero SIN costo verificado todavía
         await session.commit()
     admin = await make_client(env, monkeypatch, ADMIN_TG)
     await admin.start()
     await admin.send("/admin")
     await admin.press("Productos y precios")
-    assert "Costo pendiente de verificar" in admin.text()
+    assert admin.has_button("sin precio")
     assert "$0.00" not in admin.text()
-    # Verificar desde el panel: el coste real sustituye al pendiente.
-    await admin.press("Verificar costes")
-    # El coste verificado sustituye al pendiente (los no disponibles sin
-    # verificar no molestan: no se venden de todos modos).
-    assert "Costo $0.40/GB" in admin.text()
+    assert not admin.has_button("Verificar costes")   # v1.8.0: fuera del panel
+    # Verificar por SERVICIO (lo hace el arranque/scheduler): el precio
+    # real sustituye al pendiente.
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        result = await bundle.catalog.verify_costs(env.hp)
+        assert result["verified"] >= 1
+        await session.commit()
+    await admin.press("‹ Panel")
+    await admin.press("Productos y precios")
+    assert admin.has_button("$0.80/GB")
+    await admin.press("Residencial Lite")
+    assert "Tu costo: $0.40/GB" in admin.text()
     assert "$0.00" not in admin.text()
 
 
@@ -326,15 +341,19 @@ async def test_paginacion_de_catalogo_con_total(env, monkeypatch):
     await admin.start()
     await admin.send("/admin")
     await admin.press("Productos y precios")
-    assert "10 productos (página 1/2)" in admin.text()   # retirado oculto
+    assert "10 productos" in admin.text()            # retirado oculto
+    assert admin.has_button("pág 1/2")
     await admin.press("Siguiente ›")
-    assert "(página 2/2)" in admin.text()
-    await admin.press("Ver retirados")
-    assert "11 productos" in admin.text()
-    await admin.press("Siguiente ›")          # el retirado está en la página 2
-    assert "RETIRADO" in admin.text()
-    await admin.press("Ocultar retirados")
-    assert "10 productos" in admin.text()
+    assert admin.has_button("pág 2/2")
+    # v1.8.0: el toggle «Ver retirados» salió del panel (los retirados son
+    # historial y solo se ven por servicio).
+    assert not admin.has_button("Ver retirados")
+    async with env.sm() as session:
+        catalog = env.container.bundle(session).catalog
+        page0, total, _ = await catalog.admin_catalog_page(0, include_retired=True)
+        page1, _, _ = await catalog.admin_catalog_page(1, include_retired=True)
+        assert total == 11
+        assert any(p.state == "retired" for p in page0 + page1)
 
 
 async def test_cantidades_permitidas_de_tier(env):

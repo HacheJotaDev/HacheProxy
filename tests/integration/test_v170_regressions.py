@@ -73,7 +73,7 @@ async def test_updatebot_al_dia_y_boton_en_el_dashboard(env, monkeypatch):
     await admin.send("/admin")
 
     # v1.7.0: versión visible + botón de actualización en el dashboard
-    assert f"Versión instalada: v{updater.local_version()}" in admin.text()
+    assert f"Versión: v{updater.local_version()}" in admin.text()
     assert admin.has_button("Actualizar bot")
     await admin.press("Actualizar bot")
     assert "Estás en la última versión publicada" in admin.text()

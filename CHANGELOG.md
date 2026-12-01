@@ -2,6 +2,51 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.8.0] — 2026-12-02
+
+**Dashboard claro, catálogo fácil y fuera credenciales**, tras el feedback
+de uso del propietario sobre la v1.7.0.
+
+### Mejorado
+- **Dashboard en lenguaje llano (BUG-J):** el trío «Ingresos/Bruto/Neto»
+  repetido tres veces (Hoy/7 días/30 días) confundía más de lo que
+  informaba. Ahora tres tarjetas claras: 💰 **Dinero** (ganancia de hoy y
+  del mes + pedidos en palabras: «1 completado · 5 cancelados»), 🚦
+  **Tienda** (vendiendo/pausada, versión, saldo del proveedor con ⚠️ si
+  está bajo el mínimo, productos a la venta) y 📌 **Por atender** (SOLO lo
+  pendiente; si no hay nada, «✅ Todo al día»). Fuera tecnicismos
+  («aprovisionamiento real», «umbral», «modo proveedor: live (comercial)»).
+- **Productos y precios fácil (BUG-K):** la lista ya no repite DOS botones
+  por producto (Deshabilitar + Precio × 11 = 22 botones): ahora es UN
+  botón por producto con su estado y su precio de venta
+  («✅ Residential Lite · $1.00/GB») y al tocarlo abre la FICHA con estado,
+  costo, precio, ganancia por unidad (con aviso «⚠️ Vas PERDIENDO…» si
+  vende por debajo del costo) y solo dos acciones: «💰 Cambiar precio» y
+  «⏸ Pausar / ▶ Activar venta».
+- **Editor de precio simplificado:** steppers ±$1.00/±$0.50/±$0.10 (fuera
+  el ±$0.05), presets del costo ×2/×3/×4 (etiqueta «×2 = $0.80»),
+  «Automático» y UNA salida («‹ Volver al producto»).
+- **Interruptor de ventas por su acción:** el botón muestra lo que HACE
+  («▶ Activar ventas» / «⏸ Pausar ventas») y los avisos hablan de ventas
+  («Ventas activadas»), no de «aprovisionamiento» ni de «gate».
+
+### Eliminado (petición del propietario)
+- **Botón «🔐 Credenciales» y su pantalla** (junto con «💰 Informe de
+  costos», «💵 Verificar costes» y «👁 Ver retirados» del catálogo —
+  utilidades puntuales que solo añadían ruido). Los diagnósticos que
+  hacía «Credenciales» los muestra el pre-vuelo de «▶ Activar ventas»
+  cuando algo falla; los costos los verifica la sincronización y el
+  scheduler automáticamente; los retirados siguen gestionados por
+  servicio. Las funciones de servicio (`verify_costs`, `costs_report`,
+  `verify_gateway_auth`) siguen intactas para el arranque, el scheduler
+  y el pre-vuelo.
+
+### Corregido
+- **BUG-L:** el botón «‹ Productos y precios» + «‹ Panel» del editor de
+  precio dejaba DOS salidas para lo mismo; ahora una sola («‹ Volver al
+  producto»), y pausar/activar la venta ya no te expulsa de la ficha del
+  producto (antes volvía a la lista y perdías el contexto).
+
 ## [1.7.0] — 2026-12-02
 
 **Panel admin 100% por botones + /updateBot + emojis premium**, tras

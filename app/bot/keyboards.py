@@ -480,8 +480,9 @@ PRICING_EDITORS: dict[str, dict] = {
     },
 }
 
-# Pasos del editor de precio DIRECTO por producto (céntimos).
-PRICE_STEPS_CENTS = [-100, -50, -10, -5, 5, 10, 50, 100]
+# Pasos del editor de precio DIRECTO por producto (céntimos): ±$1.00,
+# ±$0.50 y ±$0.10 (v1.8.0: fuera el ±$0.05 — ruido innecesario).
+PRICE_STEPS_CENTS = [-100, -50, -10, 10, 50, 100]
 
 # Motivos de suspensión por botones (el admin ya no teclea el motivo).
 SUSPEND_REASONS: dict[str, str] = {
@@ -556,42 +557,42 @@ def pricing_editor_keyboard(key: str, current) -> InlineKeyboardMarkup:
             chunk.append(btn(label, AdminCB(section="pricing", action="adj",
                                             arg=f"{key}.v{preset}").pack()))
         rows.append(chunk)
-    rows.append([btn("‹ Productos y precios", AdminCB(section="catalog").pack()),
-                 btn("‹ Panel", AdminCB(section="dash").pack())])
+    rows.append([btn("‹ Productos y precios", AdminCB(section="catalog").pack())])
     return kb(rows)
 
 
-def product_price_editor_keyboard(product, sell_cents: int | None) -> InlineKeyboardMarkup:
-    """Editor por botones del precio DIRECTO de venta de un producto.
-
-    Steppers ±$1.00/±$0.50/±$0.10/±$0.05 + presets relativos al costo
-    (costo ×2/×3/×4) + «Automático» (quita el precio directo)."""
+def product_price_editor_keyboard(product, sell_cents: int | None, page: int = 0) -> InlineKeyboardMarkup:
+    """Editor por botones del precio DIRECTO de venta de un producto
+    (v1.8.0 simplificado): steppers ±$1.00/±$0.50/±$0.10 + presets del
+    costo (×2 ×3 ×4) + «Automático» (quita el precio directo) y UNA
+    salida: volver a la ficha del producto."""
     pid = product.id
+    ctx = f"{pid}.{page}"          # conserva la página del catálogo
     rows: list[list[InlineKeyboardButton]] = []
 
     def adj(step: int) -> InlineKeyboardButton:
         sign = "p" if step > 0 else "m"
         return btn(_step_label(step, "$", True),
-                   AdminCB(section="catalog", action="price_adj", arg=f"{pid}.{sign}{abs(step)}").pack())
+                   AdminCB(section="catalog", action="price_adj", arg=f"{ctx}.{sign}{abs(step)}").pack())
 
-    rows.append([adj(-100), adj(-50), adj(-10), adj(-5)])
-    rows.append([adj(5), adj(10), adj(50), adj(100)])
+    rows.append([adj(-100), adj(-50), adj(-10)])
+    rows.append([adj(10), adj(50), adj(100)])
     if product.cost_cents:
         chunk = []
-        for mult, label in ((2, "×2"), (3, "×3"), (4, "×4")):
+        for mult in (2, 3, 4):
             cents = product.cost_cents * mult
             active = sell_cents == cents
             from app.money import fmt_usd
 
             chunk.append(btn(
-                ("✓ " if active else "") + f"{label} {fmt_usd(cents)}",
-                AdminCB(section="catalog", action="price_adj", arg=f"{pid}.v{cents}").pack(),
+                ("✓ " if active else "") + f"×{mult} = {fmt_usd(cents)}",
+                AdminCB(section="catalog", action="price_adj", arg=f"{ctx}.v{cents}").pack(),
             ))
         rows.append(chunk)
     rows.append([btn("♻️ Automático (costo + recargo)",
-                     AdminCB(section="catalog", action="price_adj", arg=f"{pid}.auto").pack())])
-    rows.append([btn("‹ Productos y precios", AdminCB(section="catalog").pack()),
-                 btn("‹ Panel", AdminCB(section="dash").pack())])
+                     AdminCB(section="catalog", action="price_adj", arg=f"{ctx}.auto").pack())])
+    rows.append([btn("‹ Volver al producto",
+                     AdminCB(section="catalog", action="view", arg=ctx).pack())])
     return kb(rows)
 
 
