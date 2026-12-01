@@ -57,7 +57,7 @@ def _admin_kb() -> InlineKeyboardMarkup:
         [btn("🔧 Mantenimiento", AdminCB(section="maintenance").pack()),
          btn("📤 Exportar", AdminCB(section="export").pack())],
         [btn("📝 Auditoría", AdminCB(section="audit").pack())],
-        [btn("‹‹ Menú de cliente", AdminCB(section="exit").pack())],
+        [btn("« Volver al menú del cliente", AdminCB(section="exit").pack())],
     ])
 
 

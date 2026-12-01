@@ -153,12 +153,12 @@ async def test_build_bot_registra_routers_y_middlewares(env):
     env.settings.bot_token = TOKEN
     bot, dp = build_bot(env.container)
 
-    # Routers: root con los 7 módulos de handlers en orden estable
+    # Routers: root con los 6 módulos de handlers en orden estable
     assert len(dp.sub_routers) == 1 and isinstance(dp.sub_routers[0], Router)
     root = dp.sub_routers[0]
     assert root.name == "root"
     assert [r.name for r in root.sub_routers] == [
-        "start", "purchase", "products", "billing", "account", "admin", "admin_ops",
+        "start", "purchase", "products", "billing", "admin", "admin_ops",
     ]
 
     # Middlewares sobre el observador de update (aiogram 3.34: listas públicas):

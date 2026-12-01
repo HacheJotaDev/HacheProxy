@@ -113,9 +113,9 @@ async def test_tras_fallo_de_factura_el_cliente_puede_reintentar(env, monkeypatc
 
     # La pasarela se recupera: el reintento inmediato funciona
     env.container.np = MockNowPaymentsClient(ipn_secret="test-ipn-secret", min_amount=2.0)
-    await client.press("Menú principal")
+    await client.press("Volver al menú")
     await _buy_flow(client)
-    assert "Factura generada" in client.text()
+    assert "Factura de pago" in client.text()
 
     # Un pedido cancelado por el fallo + uno nuevo esperando pago: sin bloqueos
     async with env.sm() as session:

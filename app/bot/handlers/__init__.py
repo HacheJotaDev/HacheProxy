@@ -17,7 +17,6 @@ from __future__ import annotations
 from aiogram import Router
 
 from app.bot.error_handling import make_error_handler
-from app.bot.handlers.account import router as account_router
 from app.bot.handlers.admin import router as admin_router
 from app.bot.handlers.admin_ops import router as admin_ops_router
 from app.bot.handlers.billing import router as billing_router
@@ -40,7 +39,7 @@ def _detach(router: Router) -> None:
 def build_routers(notifier=None) -> Router:
     for child in (
         start_router, purchase_router, products_router, billing_router,
-        account_router, admin_router, admin_ops_router,
+        admin_router, admin_ops_router,
     ):
         _detach(child)
     root = Router(name=_ROOT_NAME)
@@ -53,7 +52,6 @@ def build_routers(notifier=None) -> Router:
         purchase_router,
         products_router,
         billing_router,
-        account_router,
         admin_router,
         admin_ops_router,
     )

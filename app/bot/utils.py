@@ -91,41 +91,39 @@ def fmt_product_card(p: Product, mock: bool = False) -> str:
 
 
 def fmt_quote(q: Quote, product_name: str, terms_version: str) -> str:
+    """v1.5.0: cotización minimal — sin datos técnicos internos (recargos,
+    comisiones estimadas): eso es información del administrador, no del
+    cliente. Producto, cantidad, país/periodo y total: nada más."""
     lines = [
         "<b>🧾 Resumen del pedido</b>",
         "",
-        f"Producto: <b>{esc(product_name)}</b>",
-        f"Cantidad: <b>{q.quantity} {esc(q.unit_label)}</b>",
+        f"📦 Producto: <b>{esc(product_name)}</b>",
+        f"📊 Cantidad: <b>{q.quantity} {esc(q.unit_label)}</b>",
     ]
     if q.country:
-        lines.append(f"País: <b>{esc(q.country)}</b>")
+        lines.append(f"🌍 País: <b>{esc(q.country)}</b>")
     if q.period_days:
-        lines.append(f"Periodo: <b>{q.period_days} días</b>")
+        lines.append(f"🗓 Periodo: <b>{q.period_days} días</b>")
     lines += [
+        f"💰 Total: <b>{fmt_usd(q.total_cents)} USD</b>",
         "",
-        f"Precio total: <b>{fmt_usd(q.total_cents)}</b> USD",
-        f"≈ {fmt_usd(q.unit_price_cents)} por {esc(q.unit_label)}",
-        "",
-        "<b>Detalle</b>",
-        f"· Recargo aplicado: {q.markup_percent}% sobre el costo del proveedor",
-        f"· Comisión estimada de la pasarela: {fmt_usd(q.fee_estimate_cents)}",
-        "",
-        f"Condiciones: versión {esc(terms_version)}. Al continuar aceptas las "
-        "condiciones de uso y el uso legítimo del servicio.",
+        f"Al continuar aceptas las condiciones de uso (versión {esc(terms_version)}).",
     ]
     if q.notes:
-        lines.append(f"<i>({esc(', '.join(q.notes))})</i>")
+        lines.append(f"<i>({esc(', '.join(q.notes))}</i>")
     return "\n".join(lines)
 
 
-def fmt_order(order: Order, include_status: bool = True) -> str:
+def fmt_order(order: Order, include_status: bool = True, product_name: str | None = None) -> str:
+    """v1.5.0: muestra el NOMBRE comercial del producto (antes el id técnico
+    del proveedor, p. ej. «residential-lite», orientado al administrador)."""
     lines = []
     if include_status:
         lines.append(f"{STATUS_LABELS.get(order.status, order.status)}")
         lines.append("")
-    lines.append(f"<b>Pedido {esc(order.number)}</b>")
+    lines.append(f"<b>🧾 Pedido {esc(order.number)}</b>")
     lines += [
-        f"· Producto: {esc(order.provider_product_id)}",
+        f"· Producto: {esc(product_name or order.provider_product_id)}",
         f"· Cantidad: {order.quantity} {esc(order.unit_label)}",
         f"· Total: {fmt_usd(order.total_cents)}",
     ]
@@ -140,51 +138,62 @@ def fmt_order(order: Order, include_status: bool = True) -> str:
     return "\n".join(lines)
 
 
-def fmt_invoice(payment) -> str:
-    """Bloque de pago: factura alojada (URL) o pago directo (dirección).
+def fmt_factura(order: Order, payment, product_name: str | None = None) -> str:
+    """v1.5.0: factura estilo BotUlp (interfaz de facturas alojadas).
 
-    v1.2.0: sin PUBLIC_BASE_URL se emite un pago directo: no hay página
-    alojada, se muestra la dirección y el importe exacto en la moneda
-    elegida. La dirección se guarda en raw_payload (nada de claves).
+    💳 Factura de pago
+
+    📦 Producto: Residential Lite
+    📊 Cantidad: 5 GB
+    💰 Importe: $X.XX USD
+
+    El pago será verificado antes de procesar tu pedido.
+
+    En pago directo (sin página alojada) se añaden moneda, dirección y el
+    importe exacto en cripto: sin esos datos el cliente no puede pagar.
     """
+    from app.bot import texts
+
     is_direct = not payment.invoice_url
     raw = getattr(payment, "raw_payload", None) or {}
-    # v1.4.0 (BUG-05): importe en USD + cantidad en cripto con MONEDA y RED
-    # identificadas sin ambigüedad (usdtbsc → USDT · BSC (BEP20)).
     coin = currency_label(payment.pay_currency or "") if payment.pay_currency else ""
     lines = [
-        (
-            "<b>💳 Pago directo generado</b>" if is_direct
-            else "<b>💳 Factura generada</b>"
-        ),
-        f"· Importe: <b>{fmt_usd(int(payment.price_amount_usd_cents))} USD</b>"
-        + (f" pagaderos en <b>{esc(coin)}</b>" if coin else ""),
+        "<b>💳 Factura de pago</b>",
+        "",
+        f"📦 Producto: <b>{esc(product_name or order.provider_product_id)}</b>",
+        f"📊 Cantidad: <b>{order.quantity} {esc(order.unit_label)}</b>",
     ]
+    if order.country:
+        lines.append(f"🌍 País: <b>{esc(order.country)}</b>")
+    if order.period_days:
+        lines.append(f"🗓 Periodo: <b>{order.period_days} días</b>")
+    lines.append(f"💰 Importe: <b>{fmt_usd(int(payment.price_amount_usd_cents))} USD</b>")
+    if coin:
+        lines.append(f"💱 Moneda: <b>{esc(coin)}</b>")
     if is_direct:
         address = raw.get("pay_address")
         pay_amount = raw.get("pay_amount")
         if address:
-            lines.append(f"· Dirección de pago: <code>{esc(str(address))}</code>")
+            lines += [
+                "",
+                f"📍 Dirección de pago:\n<code>{esc(str(address))}</code>",
+            ]
         if pay_amount is not None:
+            # Monedas con red (usdcarc20 → «USDCARC20 (USDC (ARC20))») la
+            # muestran; nativas (BTC) no duplican el paréntesis.
+            suffix = ""
+            if coin and coin.upper() != (payment.pay_currency or "").upper():
+                suffix = f" ({esc(coin)})"
             lines.append(
-                f"· Envía exactamente: <b>{esc(str(pay_amount))} "
-                f"{esc((payment.pay_currency or '').upper())}</b> "
-                f"({esc(coin)}) — red incluida en la moneda elegida"
+                f"📌 Envía exactamente <b>{esc(str(pay_amount))} "
+                f"{esc((payment.pay_currency or '').upper())}</b>{suffix}"
             )
-        lines.append(
-            "\n⚠️ Envía el importe EXACTO a esa dirección en una sola "
-            "transacción. Importe y cantidad son cosas distintas: el importe "
-            "va en USD y la cantidad en cripto depende de la cotización al "
-            "pagar. Un pago por debajo del mínimo de la pasarela queda en "
-            "revisión (nunca se entrega por un pago incompleto)."
-        )
-        return "\n".join(lines)
-    if payment.invoice_url:
-        lines.append(f"\n<a href=\"{esc(payment.invoice_url)}\">➡️ Abrir página de pago</a>")
-    lines.append(
-        "\nEl pago se verifica automáticamente con NOWPayments (webhook firmado "
-        "y consulta oficial). No envíes capturas de pantalla: no son confirmación."
-    )
+    lines += [
+        "",
+        texts.FACTURA_NOTE,
+        "",
+        f"<i>Pedido {esc(order.number)}</i>",
+    ]
     return "\n".join(lines)
 
 

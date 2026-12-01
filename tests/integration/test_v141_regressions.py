@@ -261,7 +261,8 @@ async def test_flujo_de_pago_con_la_lista_real_del_comercio(env, monkeypatch):
     assert any(":usdcarc20" in d for d in datas), datas
     # Elegir USDC (ARC20): factura directa emitida con el mismo identificador.
     await client.press("USDC (ARC20)")
-    assert "Pago directo generado" in client.text()
+    assert "Factura de pago" in client.text()
+    assert "Dirección de pago" in client.text()
     assert "USDC (ARC20)" in client.text()
     env.np.merchant_coins_mode = "dict"
 

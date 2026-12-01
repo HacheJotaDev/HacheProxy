@@ -1,4 +1,4 @@
-# HacheProxy — v1.2.0
+# HacheProxy — v1.5.0
 
 Bot profesional de **Telegram** para la comercialización legítima de proxies mediante un
 modelo de **reventa bajo demanda** (estilo dropshipping), con proveedor **HProxy** y
@@ -56,9 +56,13 @@ Modelo de dinero (verificado en la documentación de HProxy):
 
 ## Menús
 
-**Cliente**: 🛒 Comprar proxies · 📦 Mis productos · 💳 Pagos y facturas · 🧾 Historial de pedidos · 👤 Mi cuenta · 🛟 Soporte (con contacto directo vía `SUPPORT_USERNAME`) · 📖 Guía de uso · 📜 Términos
+**Cliente (v1.5.0 — menú minimal, estilo BotUlp)**: 🛒 Comprar proxies · 📦 Mis proxies · 📋 Mis pedidos · 📞 Soporte
 
-Cada pantalla tiene salida («‹ Volver» / «‹‹ Menú principal»), todo flujo con pasos se puede cancelar, `/cancel` corta cualquier operación y el menú comercial muestra exclusivamente información verificada contra el proveedor (v1.3.0: sin datos simulados).
+Nada más: sin manual, sin botones duplicados, sin pantallas intermedias innecesarias y sin información técnica. La factura de pago reproduce la interfaz de facturas alojadas de NOWPayments (Producto · Cantidad · Importe + «El pago será verificado antes de procesar tu pedido.») con la distribución de botones: 💳 Pagar ahora / 🔄 Ya pagué | 🔁 Cambiar plan / ❌ Cancelar pago / 📞 Soporte / « Volver al menú. Las condiciones de uso se consultan al aceptar la cotización (y desde Soporte, junto al canal de abuso y reclamaciones); el soporte es contacto directo por Telegram (`SUPPORT_USERNAME`) sin flujo interno de tickets (los tickets históricos se conservan en la base de datos y siguen visibles en el panel).
+
+**Administración**: exclusiva de administradores (`ADMIN_IDS`): Dashboard · Incidencias (tickets históricos y reportes de abuso) · Precios · Catálogo · Clientes · Mantenimiento · Exportar · Auditoría.
+
+Cada pantalla tiene salida («‹ Volver» / «« Volver al menú»), todo flujo con pasos se puede cancelar, `/cancel` corta cualquier operación y el menú comercial muestra exclusivamente información verificada contra el proveedor (v1.3.0: sin datos simulados).
 
 **Administrador** (`/admin`, solo `ADMIN_IDS`): 📊 Dashboard (ingresos hoy/7d/30d, bruto/neto, costos, comisiones) · 🚨 Incidencias (pedidos en revisión, tickets con Responder/Cerrar, reportes de abuso) · 🧮 Precios y recargos · 🗂 Catálogo (habilitar/recargo por producto) · 👥 Clientes (suspender con motivo / reactivar) · 🔧 Mantenimiento (LIVE_ORDERS con pre-vuelo de solo lectura, balance comercial verificado contra el proveedor, sincronización, prueba de credenciales con sondeo de ambos entornos de NOWPayments y GET /me de HProxy) · 📤 Exportar CSV · 📝 Auditoría
 

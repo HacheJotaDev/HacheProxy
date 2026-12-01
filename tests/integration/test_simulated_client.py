@@ -48,75 +48,66 @@ async def test_menu_principal_y_pantallas_informativas(env, monkeypatch):
     assert "simulado" not in client.text()
     assert client.has_button("Comprar proxies")
 
-    # Guía: pantalla informativa con retorno
-    await client.press("Guía de uso")
-    assert "Guía de uso" in client.text()
-    await client.press("Menú principal")
-    assert "Menú principal" in client.text()
+    # v1.5.0: menú minimal — SOLO las 4 acciones del cliente; nada de guía,
+    # términos sueltos, cuenta ni pantalla de facturas.
+    labels = [b.get("text") or "" for b in client.buttons()]
+    assert labels == [
+        "🛒 Comprar proxies", "📦 Mis proxies",
+        "📋 Mis pedidos", "📞 Soporte",
+    ], labels
 
-    # Términos: versión vigente y retorno
-    await client.press("Términos")
-    assert "Condiciones de uso" in client.text()
-    assert "versión" in client.text()
-    await client.press("Menú principal")
-
-    # Cuenta: datos del usuario y retorno
-    await client.press("Mi cuenta")
-    assert "Mi cuenta" in client.text()
-    assert "111" in client.text()
-    await client.press("Menú principal")
-
-    # Soporte: pantalla con ticket y retorno (sin contacto configurado)
+    # Condiciones: accesibles desde Soporte (no desde el menú principal)
     await client.press("Soporte")
     assert "Soporte" in client.text()
-    assert client.has_button("Abrir un ticket")
-    assert not client.has_button("Contactar soporte")
-    await client.press("Menú principal")
+    await client.press("Condiciones de uso")
+    assert "Condiciones de uso" in client.text()
+    assert "versión" in client.text()
+    await client.press("Volver al menú")
+    assert "Menú principal" in client.text()
 
     # Estados vacíos con salida directa
-    await client.press("Pagos y facturas")
-    assert "facturas" in client.text()
-    await client.press("Menú principal")
-    await client.press("Historial de pedidos")
+    await client.press("Mis pedidos")
     assert "pedidos" in client.text()
-    await client.press("Menú principal")
-    await client.press("Mis productos")
-    assert "Aún no tienes productos" in client.text()
-    await client.press("Menú principal")
+    await client.press("Volver al menú")
+    await client.press("Mis proxies")
+    assert "Aún no tienes proxies" in client.text()
+    await client.press("Volver al menú")
 
 
-async def test_soporte_contacto_y_flujo_de_ticket(env, monkeypatch):
-    """SUPPORT_USERNAME aparece como contacto; el ticket se crea y se puede cancelar."""
+async def test_soporte_contacto_directo_sin_tickets(env, monkeypatch):
+    """v1.5.0: soporte directo por Telegram — SIN flujo de tickets interno.
+
+    El contacto oficial aparece como botón URL (uno de soporte y el canal de
+    abuso/reclamaciones) junto a las condiciones; la base de datos conserva
+    los tickets históricos sin que exista flujo para crear otros.
+    """
     env.settings.support_username = "soporte_demo"
     client = await make_client(env, monkeypatch, 111)
     await client.start()
     await client.press("Soporte")
-    # Contacto directo con el username configurado (BUG-112)
-    contact = [b for b in client.buttons() if b.get("url")]
-    assert contact and contact[0]["url"] == "https://t.me/soporte_demo"
+    # Contacto directo con el username configurado (canal único y oficial)
+    urls = [b.get("url") for b in client.buttons() if b.get("url")]
+    assert urls == ["https://t.me/soporte_demo", "https://t.me/soporte_demo"], urls
+    assert "@soporte_demo" in client.text()
+    # Canal de abuso/reclamaciones + condiciones accesibles
+    assert client.has_button("Reportar abuso")
+    assert client.has_button("Condiciones de uso")
+    # SIN flujo de tickets: no queda ningún botón que abra uno
+    assert not client.has_button("Abrir un ticket")
+    await client.press("Volver al menú")
+    assert "Menú principal" in client.text()
 
-    # Ticket completo: asunto → mensaje → confirmación
-    await client.press("Abrir un ticket")
-    assert "paso 1 de 2" in client.text()
-    await client.send("No puedo generar líneas")
-    assert "paso 2 de 2" in client.text()
-    await client.send("Al pulsar Generar líneas no ocurre nada.")
-    assert "Ticket #" in client.text()
-    assert "Guarda el número" in client.text() or "Guardar el número" in client.text()
-    await client.press("Menú principal")
 
-    # El admin quedó notificado (NullNotifier del arnés)
-    assert any("Ticket #" in m for m in env.notifier.admin_messages)
-
-    # Cancelación en el paso 1: vuelve al menú sin crear ticket
-    from app.services import support as support_service
-
+async def test_soporte_sin_contacto_configurado_avisa_al_admin(env, monkeypatch):
+    """Sin SUPPORT_USERNAME: aviso honesto (sin datos ficticios) + alerta admin."""
+    client = await make_client(env, monkeypatch, 111)
+    await client.start()
     await client.press("Soporte")
-    await client.press("Abrir un ticket")
-    await client.press("Cancelar")
-    assert "cancelada" in client.text().lower()
-    async with env.sm() as session:
-        assert len(await support_service.tickets_for_user(session, 1)) == 1
+    assert "no está configurado" in client.text()
+    assert not [b for b in client.buttons() if b.get("url")]
+    assert client.has_button("Condiciones de uso")
+    assert any("SUPPORT_USERNAME" in m for m in env.notifier.admin_messages)
+    await client.press("Volver al menú")
 
 
 async def test_compra_per_gb_completa_y_cancelacion_de_pedido(env, monkeypatch):
@@ -146,15 +137,17 @@ async def test_compra_per_gb_completa_y_cancelacion_de_pedido(env, monkeypatch):
     await client.press("Cotizar")
     assert "Resumen del pedido" in client.text()
     await client.press("Acepto")
-    assert "Factura generada" in client.text()
-    assert "Abrir página de pago" in client.text()  # URL del mock presente
+    assert "Factura de pago" in client.text()
+    # v1.5.0: la URL de la factura hospedada vive en el botón «Pagar ahora»
+    pay_now = [b for b in client.buttons() if b.get("url")]
+    assert pay_now and "Pagar ahora" in pay_now[0]["text"]
 
     # Verificación manual contra la API oficial (mock): sigue esperando pago
-    await client.press("Verificar pago")
+    await client.press("Ya pagué")
     assert "Esperando pago" in client.text()
 
     # Cancelación del pedido pendiente
-    await client.press("Cancelar pedido")
+    await client.press("Cancelar pago")
     assert "Pedido cancelado" in client.text()
 
     # Base de datos: un único pedido, cancelado, con factura registrada
@@ -302,7 +295,7 @@ async def test_usuario_suspendido_bloqueado_en_compra(env, monkeypatch):
     await client.press("Comprar proxies")
     assert "suspendida" in client.text().lower()
     assert "prueba automatizada" in client.text()
-    await client.press("Menú principal")
+    await client.press("Volver al menú")
 
 
 async def test_recuperacion_ante_excepcion_de_handler(env, monkeypatch):
@@ -321,8 +314,8 @@ async def test_recuperacion_ante_excepcion_de_handler(env, monkeypatch):
     # El administrador fue notificado de verdad
     assert any("fallo-simulado-de-handler" in m for m in env.notifier.admin_messages)
     # El bot sigue operativo: la navegación responde después del fallo
-    await client.press("Guía de uso")
-    assert "Guía de uso" in client.text()
+    await client.press("Mis pedidos")
+    assert "pedidos" in client.text()
 
 
 async def test_start_y_navegacion_limpian_estado_fsm(env, monkeypatch):
@@ -348,7 +341,7 @@ async def test_start_y_navegacion_limpian_estado_fsm(env, monkeypatch):
     await client.press("Residencial")
     await client.press("Residencial Lite")
     await client.press("Elegir cantidad")
-    await client.press("Menú principal")
+    await client.press("Volver al menú")
     await client.send("5")
     assert "Resumen del pedido" not in client.text()
 
@@ -370,8 +363,8 @@ async def test_seleccion_caducada_y_callbacks_invalidos(env, monkeypatch):
     # Aceptar una compra que no existe en FSM: selección expirada con salida
     await client.press_data("conf:accept:99999")
     assert "expiró" in client.text()
-    assert client.has_button("Menú principal")
-    await client.press("Menú principal")
+    assert client.has_button("Volver al menú")
+    await client.press("Volver al menú")
 
     # Producto inexistente: aviso y sin crash
     await client.press_data("qty:next:99999:1")
@@ -383,7 +376,9 @@ async def test_seleccion_caducada_y_callbacks_invalidos(env, monkeypatch):
     # Callback desconocido (botón de una versión antigua): sin crash y sigue vivo
     await client.press_data("menu:accion_que_no_existe")
     await client.send("/help")
-    assert "Guía de uso" in client.text()
+    # v1.5.0: /help muestra la misma bienvenida breve (sin manual largo)
+    assert "HacheProxy" in client.text()
+    assert client.has_button("Comprar proxies")
 
 
 async def test_moneda_de_pago_explicita_y_automatica(env, monkeypatch):
@@ -405,7 +400,7 @@ async def test_moneda_de_pago_explicita_y_automatica(env, monkeypatch):
     await client.press("Acepto")
 
     # Pantalla de moneda con cancelación (antes sin salida posible)
-    assert "Criptomoneda de pago" in client.text()
+    assert "Elige la criptomoneda de pago" in client.text()
     assert client.has_button("BTC") and client.has_button("ETH")
     await client.press("Cancelar compra")
     assert "cancelada" in client.text().lower()
@@ -423,7 +418,7 @@ async def test_moneda_de_pago_explicita_y_automatica(env, monkeypatch):
 
     # Con la moneda automática (sin mínimo aplicable): factura correcta
     await client.press("Elegir moneda al pagar")
-    assert "Factura generada" in client.text()
+    assert "Factura de pago" in client.text()
 
 
 async def test_preActivacion_sin_pagos_con_live_desactivado(env, monkeypatch):
@@ -467,20 +462,16 @@ async def test_pedido_pagado_aparece_en_productos_y_historial(env, monkeypatch):
     client = await make_client(env, monkeypatch, 3333)
     await client.start()
 
-    # Historial con el pedido y su pantalla de estado
-    await client.press("Historial de pedidos")
+    # Historial con el pedido y su pantalla de estado (v1.5.0: la pantalla
+    # de facturas desapareció — el pedido es la vía única a su pago)
+    await client.press("Mis pedidos")
     assert "HJ-" in client.text()
     await client.press("Ver estado")
     assert "Completado" in client.text()
 
-    # Facturas
-    await client.press("Menú principal")
-    await client.press("Pagos y facturas")
-    assert invoice_id[-10:] in client.text()
-
-    # Mis productos con la entrega del plan
-    await client.press("Menú principal")
-    await client.press("Mis productos")
+    # Mis proxies con la entrega del plan
+    await client.press("Volver al menú")
+    await client.press("Mis proxies")
     await client.press("HJ-")
     assert "Entrega del pedido" in client.text()
     assert client.has_button("Generar líneas")

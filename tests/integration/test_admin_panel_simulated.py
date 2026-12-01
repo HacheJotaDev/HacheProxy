@@ -74,7 +74,7 @@ async def test_panel_principal_y_todas_las_secciones(env, monkeypatch):
     await admin.press("Panel")
 
     # Salida al menú de cliente
-    await admin.press("Menú de cliente")
+    await admin.press("Volver al menú del cliente")
     assert "Menú principal" in admin.text()
 
 

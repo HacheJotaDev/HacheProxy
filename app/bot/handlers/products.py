@@ -1,4 +1,4 @@
-"""«Mis productos»: entregas de pedidos completados y generación de líneas.
+"""«Mis proxies»: entregas de pedidos completados y generación de líneas.
 
 v1.1:
 - El flujo de generación de líneas tiene cancelación explícita y valida que
@@ -13,7 +13,7 @@ from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
-from app.bot.keyboards import DelivCB, MenuCB, back_home, delivery_keyboard, generate_country_keyboard, kb, btn, ticket_cancel
+from app.bot.keyboards import DelivCB, MenuCB, back_home, delivery_keyboard, flow_cancel, generate_country_keyboard, kb, btn
 from app.bot.states import DeliveryStates
 from app.bot.utils import esc, fmt_delivery, fmt_lines, safe_edit
 
@@ -26,18 +26,18 @@ async def my_products(call: CallbackQuery, bundle, user):
     if not orders:
         await safe_edit(
             call.message,
-            "<b>📦 Mis productos</b>\n\n"
-            "Aún no tienes productos entregados. Cuando completes una compra "
-            "aparecerán aquí, listos para usar.",
-            reply_markup=kb([[btn("🛒 Comprar proxies", MenuCB(action="buy").pack())], [btn("‹‹ Menú principal", MenuCB(action="home").pack())]]),
+            "<b>📦 Mis proxies</b>\n\n"
+            "Aún no tienes proxies. Cuando completes una compra aparecerán "
+            "aquí, listos para usar.",
+            reply_markup=kb([[btn("🛒 Comprar proxies", MenuCB(action="buy").pack())], [btn("« Volver al menú", MenuCB(action="home").pack())]]),
         )
         await call.answer()
         return
     rows = [[btn(f"📦 {esc(o.number)}", DelivCB(action="show", order_id=o.id).pack())] for o in orders]
-    rows.append([btn("🧾 Historial", MenuCB(action="history").pack()), btn("‹‹ Menú principal", MenuCB(action="home").pack())])
+    rows.append([btn("« Volver al menú", MenuCB(action="home").pack())])
     await safe_edit(
         call.message,
-        "<b>📦 Mis productos</b>\n\nSelecciona un pedido para ver su entrega:",
+        "<b>📦 Mis proxies</b>\n\nSelecciona un pedido para ver su entrega:",
         kb(rows),
     )
     await call.answer()
@@ -76,7 +76,7 @@ async def gen_pick_country(call: CallbackQuery, callback_data: DelivCB, bundle, 
         call.message,
         f"<b>🔑 Líneas para {esc(callback_data.arg)}</b>\n\n"
         "Escribe cuántas líneas quieres (1–20).",
-        reply_markup=ticket_cancel(),
+        reply_markup=flow_cancel(),
     )
     await call.answer()
 
@@ -92,7 +92,7 @@ async def gen_count(message: Message, bundle, user, state: FSMContext):
         return
     if not order_id or not country:
         await state.clear()
-        await message.answer("La sesión de generación expiró. Repite la operación desde «Mis productos».")
+        await message.answer("La sesión de generación expiró. Repite la operación desde «Mis proxies».")
         return
     order = await bundle.orders.get_for_user(user.id, int(order_id))
     if order is None or order.status != "completed":
@@ -113,6 +113,6 @@ async def gen_count(message: Message, bundle, user, state: FSMContext):
     await state.clear()
     await message.answer(fmt_lines(generated.get("lines") or [], country))
     await message.answer(
-        "Puedes generar líneas nuevas cuando quieras desde «Mis productos».",
+        "Puedes generar líneas nuevas cuando quieras desde «Mis proxies».",
         reply_markup=back_home(),
     )

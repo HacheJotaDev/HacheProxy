@@ -1,9 +1,12 @@
-"""Fábricas de callback data y teclados inline. Sistema de diseño HacheProxy v1.1.
+"""Fábricas de callback data y teclados inline. Sistema de diseño HacheProxy v1.5.
 
-Reglas de navegación:
-- Máximo 2 botones por fila en menús; las acciones primarias ocupan una fila.
-- Retorno consistente: "‹ Volver" (un nivel arriba) y "‹‹ Menú principal".
+Reglas de navegación (v1.5.0 — rediseño de la experiencia):
+- Menú del cliente: SOLO 4 acciones (Comprar proxies, Mis proxies, Mis
+  pedidos, Soporte). El panel de administración es exclusivo de admins.
+- Máximo 2 botones por fila; las acciones primarias ocupan una fila propia.
+- Retorno consistente: "‹ Volver" (un nivel arriba) y "« Volver al menú".
 - Cancelación explícita ("✕ Cancelar") en cada flujo con pasos.
+- Ninguna pantalla se queda sin salida al menú.
 - Ninguna etiqueta de botón contiene marcado HTML (Telegram no lo renderiza
   ahí: se mostraría el texto literal — corregido en v1.1, BUG-105).
 - Todo callback_data mide menos de 64 bytes (límite de Telegram).
@@ -18,7 +21,9 @@ from app.services.catalog import CATEGORY_LABELS
 
 
 class MenuCB(CallbackData, prefix="menu"):
-    action: str  # home|buy|products|payments|history|guide|account|support|terms|cancel_flow
+    # v1.5.0: guide/account/payments/new_ticket desaparecen (menú minimal);
+    # terms sigue accesible desde la cotización y el soporte.
+    action: str  # home|buy|products|history|support|terms|cancel_flow
 
 
 class CatCB(CallbackData, prefix="cat"):
@@ -49,7 +54,7 @@ class OptCB(CallbackData, prefix="opt"):
 
 
 class PayCB(CallbackData, prefix="pay"):
-    action: str          # check|cancel|refresh
+    action: str          # check|cancel|change_plan
     order_id: int
 
 
@@ -81,7 +86,8 @@ def btn(text: str, data: str) -> InlineKeyboardButton:
 
 
 def home_btn() -> InlineKeyboardButton:
-    return btn("‹‹ Menú principal", MenuCB(action="home").pack())
+    """v1.5.0: etiqueta única de retorno al menú (« Volver al menú)."""
+    return btn("« Volver al menú", MenuCB(action="home").pack())
 
 
 def back_home() -> InlineKeyboardMarkup:
@@ -94,49 +100,48 @@ def cancel_flow() -> InlineKeyboardMarkup:
     return kb([[btn("✕ Cancelar", MenuCB(action="cancel_flow").pack())]])
 
 
+def flow_cancel() -> InlineKeyboardMarkup:
+    """Cancelación de un flujo con pasos + salida al menú (v1.5.0, genérica)."""
+    return kb([
+        [btn("✕ Cancelar", MenuCB(action="cancel_flow").pack())],
+        [home_btn()],
+    ])
+
+
 def main_menu(is_admin: bool = False) -> InlineKeyboardMarkup:
+    """v1.5.0: menú del cliente minimal — solo lo que un cliente necesita."""
     rows = [
         [btn("🛒 Comprar proxies", MenuCB(action="buy").pack()),
-         btn("📦 Mis productos", MenuCB(action="products").pack())],
-        [btn("💳 Pagos y facturas", MenuCB(action="payments").pack()),
-         btn("🧾 Historial de pedidos", MenuCB(action="history").pack())],
-        [btn("👤 Mi cuenta", MenuCB(action="account").pack()),
-         btn("🛟 Soporte", MenuCB(action="support").pack())],
-        [btn("📖 Guía de uso", MenuCB(action="guide").pack()),
-         btn("📜 Términos", MenuCB(action="terms").pack())],
+         btn("📦 Mis proxies", MenuCB(action="products").pack())],
+        [btn("📋 Mis pedidos", MenuCB(action="history").pack()),
+         btn("📞 Soporte", MenuCB(action="support").pack())],
     ]
     if is_admin:
         rows.append([btn("🛠 Panel de administración", AdminCB(section="dash").pack())])
     return kb(rows)
 
 
-def info_keyboard() -> InlineKeyboardMarkup:
-    """Pantallas informativas (guía, términos): una única salida predecible."""
-    return back_home()
-
-
-def account_keyboard(has_orders: bool) -> InlineKeyboardMarkup:
-    rows = []
-    if has_orders:
-        rows.append([btn("📦 Mis productos", MenuCB(action="products").pack()),
-                     btn("🧾 Historial", MenuCB(action="history").pack())])
-    rows.append([home_btn()])
-    return kb(rows)
-
-
 def support_keyboard(support_username: str = "") -> InlineKeyboardMarkup:
-    rows = [[btn("✉️ Abrir un ticket", MenuCB(action="new_ticket").pack())]]
+    """v1.5.0: soporte directo por Telegram — sin flujo de tickets.
+
+    - Contacto oficial (botón URL a t.me/<SUPPORT_USERNAME>).
+    - Canal de reportes de abuso y reclamaciones (mismo contacto oficial).
+    - Condiciones de uso (reclamaciones y denuncias se rigen por ellas).
+    Sin contacto configurado: solo condiciones y retorno (mensaje honesto).
+    """
+    from app.bot import texts
+
+    rows: list[list[InlineKeyboardButton]] = []
     if support_username:
         rows.append([InlineKeyboardButton(
-            text="💬 Contactar soporte", url=f"https://t.me/{support_username}"
+            text=texts.SUPPORT_CONTACT_LABEL, url=f"https://t.me/{support_username}"
         )])
+        rows.append([InlineKeyboardButton(
+            text=texts.SUPPORT_ABUSE_LABEL, url=f"https://t.me/{support_username}"
+        )])
+    rows.append([btn(texts.TERMS_LABEL, MenuCB(action="terms").pack())])
     rows.append([home_btn()])
     return kb(rows)
-
-
-def ticket_cancel() -> InlineKeyboardMarkup:
-    return kb([[btn("✕ Cancelar", MenuCB(action="cancel_flow").pack()),
-                home_btn()]])
 
 
 def categories_keyboard(categories: list[str]) -> InlineKeyboardMarkup:
@@ -174,7 +179,7 @@ def country_keyboard(product_id: int, countries: list[str]) -> InlineKeyboardMar
             chunk = []
     if chunk:
         rows.append(chunk)
-    rows.append([btn("‹ Cancelar", MenuCB(action="cancel_flow").pack()), home_btn()])
+    rows.append([btn("✕ Cancelar compra", MenuCB(action="cancel_flow").pack()), home_btn()])
     return kb(rows)
 
 
@@ -194,7 +199,10 @@ def period_keyboard(product_id: int, country: str, periods: list[int]) -> Inline
     if chunk:
         rows.append(chunk)
     rows.append([btn("‹ Otro país", OptCB(action="country", product_id=product_id).pack()),
-                 btn("✕ Cancelar", MenuCB(action="cancel_flow").pack())])
+                 btn("✕ Cancelar compra", MenuCB(action="cancel_flow").pack())])
+    # v1.5.0: salida al menú también desde aquí (antes esta pantalla era el
+    # único punto del flujo sin retorno directo al menú).
+    rows.append([home_btn()])
     return kb(rows)
 
 
@@ -246,45 +254,60 @@ def quantity_keyboard(product_id: int, value: int, min_q: int, max_q: int | None
 
 
 def confirm_keyboard(product_id: int) -> InlineKeyboardMarkup:
+    """v1.5.0: las condiciones completas se consultan AQUÍ (al aceptar), no
+    como botón suelto del menú principal. «Ver condiciones» abre la pantalla
+    de condiciones SIN limpiar el FSM: la cotización sigue en el mensaje
+    anterior y «Acepto» sigue siendo válido al volver."""
     return kb([
         [btn("✓ Acepto y continúo", ConfCB(action="accept", product_id=product_id).pack())],
+        [btn("📜 Ver condiciones", MenuCB(action="terms").pack())],
         [btn("✕ Cancelar compra", ConfCB(action="cancel", product_id=product_id).pack())],
     ])
 
 
 def invoice_keyboard(order_id: int, pay_url: str | None = None) -> InlineKeyboardMarkup:
-    first: list[InlineKeyboardButton] = []
+    """v1.5.0: factura estilo BotUlp (interfaz de facturas alojadas).
+
+    - 💳 Pagar ahora (URL de la factura alojada; en pago directo no hay
+      página: los datos de pago van en el propio mensaje).
+    - 🔄 Ya pagué (verificación contra NOWPayments) | 🔁 Cambiar plan.
+    - ❌ Cancelar pago · 📞 Soporte · « Volver al menú.
+    """
+    rows: list[list[InlineKeyboardButton]] = []
     if pay_url:
-        first.append(InlineKeyboardButton(text="➡️ Abrir página de pago", url=pay_url))
-    first.append(btn("🔄 Verificar pago", PayCB(action="check", order_id=order_id).pack()))
-    return kb([
-        first,
-        [btn("✕ Cancelar pedido", PayCB(action="cancel", order_id=order_id).pack())],
-        [home_btn()],
+        rows.append([InlineKeyboardButton(text="💳 Pagar ahora", url=pay_url)])
+    rows.append([
+        btn("🔄 Ya pagué", PayCB(action="check", order_id=order_id).pack()),
+        btn("🔁 Cambiar plan", PayCB(action="change_plan", order_id=order_id).pack()),
     ])
-
-
-def order_status_keyboard(order_id: int, can_cancel: bool = False) -> InlineKeyboardMarkup:
-    """Pantalla de estado: actualización siempre; cancelación solo si el
-    pedido sigue esperando pago (cancelar en otros estados no está permitido)."""
-    rows = [[btn("🔄 Actualizar estado", PayCB(action="check", order_id=order_id).pack())]]
-    if can_cancel:
-        rows.append([btn("✕ Cancelar pedido", PayCB(action="cancel", order_id=order_id).pack())])
-    rows.append([btn("🧾 Mis pedidos", MenuCB(action="history").pack()), home_btn()])
-    return kb(rows)
-
-
-def order_cancelled_keyboard() -> InlineKeyboardMarkup:
-    return kb([[btn("🛒 Comprar proxies", MenuCB(action="buy").pack()), home_btn()]])
-
-
-def payments_keyboard(rows: list[list[InlineKeyboardButton]]) -> InlineKeyboardMarkup:
-    """Teclado de la lista de facturas: filas generadas + salida fija."""
+    rows.append([btn("❌ Cancelar pago", PayCB(action="cancel", order_id=order_id).pack())])
+    rows.append([btn("📞 Soporte", MenuCB(action="support").pack())])
     rows.append([home_btn()])
     return kb(rows)
 
 
+def order_status_keyboard(
+    order_id: int, pay_url: str | None = None, can_cancel: bool = False
+) -> InlineKeyboardMarkup:
+    """v1.5.0: pantalla de estado con la misma distribución que la factura.
+    «Pagar ahora» solo si aún espera pago con página alojada; «Cancelar pago»
+    solo si aún se puede cancelar (esperando pago)."""
+    rows: list[list[InlineKeyboardButton]] = []
+    if pay_url:
+        rows.append([InlineKeyboardButton(text="💳 Pagar ahora", url=pay_url)])
+    rows.append([btn("🔄 Actualizar estado", PayCB(action="check", order_id=order_id).pack())])
+    if can_cancel:
+        rows.append([btn("❌ Cancelar pago", PayCB(action="cancel", order_id=order_id).pack())])
+    rows.append([home_btn()])
+    return kb(rows)
+
+
+def order_cancelled_keyboard() -> InlineKeyboardMarkup:
+    return kb([[btn("🛒 Comprar proxies", MenuCB(action="buy").pack())], [home_btn()]])
+
+
 def history_keyboard(rows: list[list[InlineKeyboardButton]]) -> InlineKeyboardMarkup:
+    """Teclado de «Mis pedidos»: filas generadas + salida fija."""
     rows.append([home_btn()])
     return kb(rows)
 
@@ -304,7 +327,7 @@ def generate_country_keyboard(order_id: int) -> InlineKeyboardMarkup:
             chunk = []
     if chunk:
         rows.append(chunk)
-    rows.append([btn("📦 Mis productos", MenuCB(action="products").pack()), home_btn()])
+    rows.append([btn("📦 Mis proxies", MenuCB(action="products").pack()), home_btn()])
     return kb(rows)
 
 
@@ -312,5 +335,5 @@ def delivery_keyboard(order_id: int, has_plan: bool) -> InlineKeyboardMarkup:
     rows = []
     if has_plan:
         rows.append([btn("🔑 Generar líneas de proxy", DelivCB(action="gen_country", order_id=order_id).pack())])
-    rows.append([btn("📦 Mis productos", MenuCB(action="products").pack()), home_btn()])
+    rows.append([btn("📦 Mis proxies", MenuCB(action="products").pack()), home_btn()])
     return kb(rows)

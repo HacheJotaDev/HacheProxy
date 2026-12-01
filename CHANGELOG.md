@@ -2,6 +2,52 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.5.0] — 2026-12-01
+
+Rediseño integral de la experiencia de usuario (estilo BotUlp, identidad
+HacheProxy): menú minimal, factura de pago comercial, soporte directo y
+auditoría de navegación completa.
+
+- **Factura de pago (estilo BotUlp)**: mensaje «💳 Factura de pago» con
+  📦 Producto · 📊 Cantidad · 💰 Importe (USD) + «El pago será verificado
+  antes de procesar tu pedido.» y el pedido al pie. Distribución de botones:
+  💳 Pagar ahora (URL de la factura alojada) / 🔄 Ya pagué | 🔁 Cambiar plan /
+  ❌ Cancelar pago / 📞 Soporte / « Volver al menú. En pago directo (sin
+  dominio público) los datos de pago (moneda, dirección, importe exacto en
+  cripto) van en el propio mensaje y no hay botón URL.
+- **Menú del cliente minimal**: solo 🛒 Comprar proxies · 📦 Mis proxies ·
+  📋 Mis pedidos · 📞 Soporte. El panel de administración sigue siendo
+  exclusivo de administradores (y un callback de admin fabricado por un
+  cliente no abre nada).
+- **Eliminado de la interfaz**: la guía de uso (y su botón y pantalla), el
+  botón de términos del menú principal (las condiciones se consultan al
+  aceptar la cotización y desde Soporte), la pantalla «Mi cuenta», la
+  pantalla «Pagos y facturas» (duplicada de Mis pedidos: cada pedido lleva
+  su verificación), los enlaces cruzados redundantes, la bienvenida larga
+  (ahora tres líneas) y los datos técnicos en pantallas de cliente
+  (recargos, comisiones estimadas e ids del proveedor: la cotización
+  muestra producto/cantidad/país/periodo/total y la factura el NOMBRE
+  comercial del producto, nunca «residential-lite»).
+- **Soporte directo, sin tickets**: pantalla con botón URL al contacto
+  oficial (`SUPPORT_USERNAME`), canal de 🚩 abuso/reclamaciones y
+  condiciones. Sin `SUPPORT_USERNAME`: aviso honesto (sin datos ficticios)
+  y alerta al administrador. Los tickets históricos se CONSERVAN en la base
+  de datos (sin migraciones) y siguen visibles en el panel (Incidencias).
+- **Auditoría de navegación**: salida al menú desde la pantalla de periodos
+  (única pantalla del flujo sin retorno directo), etiquetas unificadas
+  («« Volver al menú» en todas partes, «Cancelar compra», «Cancelar pago»),
+  sin navegación circular ni botones muertos; los callbacks de versiones
+  anteriores (guide/account/payments/new_ticket) no rompen nada (regresión).
+- **Cotización**: «Ver condiciones» desde el resumen SIN limpiar la
+  selección: «Acepto» en el mensaje anterior sigue siendo válido.
+- **Cambiar plan**: cancela el pedido pendiente (sin cobro) y vuelve al
+  catálogo; el flujo queda inmediatamente reutilizable.
+- **Sin cambios de fondo**: precios comerciales intactos, pedidos históricos
+  intactos, controles financieros/abuso/aprovisionamiento intactos, sin
+  migraciones, sin tocar credenciales ni volúmenes.
+- Suite: **218 passed + 1 skipped** (205 adaptadas + 13 regresiones nuevas
+  de v1.5.0; la omitida sigue siendo la de PostgreSQL real).
+
 ## [1.4.1] — 2026-11-30
 
 Corrección del parser de NOWPayments sobre la respuesta REAL autenticada de

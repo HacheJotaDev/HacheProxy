@@ -16,14 +16,12 @@ BRAND = "HacheProxy"
 
 # ------------------------------------------------------------------ arranque
 
+# v1.5.0: bienvenida mínima (dos líneas) — el menú es la interfaz; los
+# detalles del proceso comercial viven en el propio flujo de compra.
 WELCOME = (
     "<b>🌐 {brand}</b>\n"
-    "<i>Proxies bajo demanda, con entrega directa en Telegram.</i>\n\n"
-    "Compra proxies residenciales, ISP, IPv4 e IPv6 con pago en criptomonedas. "
-    "Eliges el producto, aceptas la cotización y recibes la entrega en este chat. "
-    "Los precios provienen del proveedor y quedan fijados en el momento de tu compra.\n\n"
-    "Empieza con <b>🛒 Comprar proxies</b>. Para tu primera compra deberás aceptar "
-    "las condiciones de uso."
+    "<i>Proxies de alto rendimiento con pago en criptomonedas.</i>\n\n"
+    "Elige tu plan, paga en cripto y recibe la entrega aquí mismo."
 ).format(brand=BRAND)
 
 MENU_TITLE = "<b>Menú principal</b>\n\n¿Qué quieres hacer?"
@@ -89,53 +87,33 @@ TERMS_TEXT = (
     "Canal disponible a través de soporte. Los casos sospechosos pasan a revisión."
 )
 
-GUIDE_TEXT = (
-    "<b>📖 Guía de uso</b>\n\n"
-    "<b>1 · Comprar</b>\n"
-    "Entra en «Comprar proxies», elige categoría y producto, y ajusta la cantidad "
-    "dentro de los límites del proveedor. Revisa el resumen con el precio final.\n\n"
-    "<b>2 · Pagar</b>\n"
-    "Acepta las condiciones y se generará una factura en criptomoneda. Paga desde "
-    "tu wallet antes de que venza.\n\n"
-    "<b>3 · Verificación</b>\n"
-    "El sistema verifica el pago directamente con NOWPayments (webhook firmado y "
-    "consulta oficial). No necesitas enviar comprobantes.\n\n"
-    "<b>4 · Entrega</b>\n"
-    "Confirmado el pago, el pedido se aprovisiona y aparece en «Mis productos». "
-    "Los productos por GB permiten generar líneas de proxy por país; las IP "
-    "dedicadas se entregan con sus credenciales.\n\n"
-    "<b>5 · Soporte</b>\n"
-    "Cualquier incidencia se tramita desde «Soporte» y queda registrada con "
-    "número de ticket.\n\n"
-    "Guarda tus líneas con seguridad: nadie de la tienda te pedirá jamás tus "
-    "credenciales por mensaje."
-)
-
 # ------------------------------------------------------------------ soporte
 
+# v1.5.0: soporte directo por Telegram, SIN flujo interno de tickets (los
+# tickets históricos se conservan en la base de datos; el panel de
+# administración sigue mostrándolos). Un único canal: el contacto oficial.
 SUPPORT_MENU = (
-    "<b>🛟 Soporte</b>\n\n"
-    "Abre un ticket describiendo tu consulta: quedará registrado con número de "
-    "seguimiento y te responderemos en este mismo chat.\n\n"
-    "Si prefieres contacto directo, también puedes escribir al soporte."
+    "<b>📞 Soporte</b>\n\n"
+    "¿Necesitas ayuda con un pedido o quieres hacer una reclamación?\n\n"
+    "Escríbenos directamente y te responderemos lo antes posible:"
 )
 
-SUPPORT_TICKET_CTA = "✉️ Abrir un ticket"
-
-SUPPORT_ASK_SUBJECT = (
-    "<b>✉️ Nuevo ticket · paso 1 de 2</b>\n\n"
-    "Escribe el <b>asunto</b> de tu consulta en un mensaje (una línea)."
+# CONTACTO no configurado (SUPPORT_USERNAME vacío): aviso honesto, sin datos
+# ficticios; el administrador recibe la alerta para configurarlo.
+SUPPORT_UNCONFIGURED = (
+    "<b>📞 Soporte</b>\n\n"
+    "El contacto directo de soporte todavía no está configurado. "
+    "Un administrador ya ha sido avisado."
 )
 
-SUPPORT_ASK_MESSAGE = (
-    "<b>✉️ Nuevo ticket · paso 2 de 2</b>\n\n"
-    "Ahora describe tu consulta con detalle. Se enviará con el asunto guardado."
-)
+SUPPORT_ABUSE_LABEL = "🚩 Reportar abuso o reclamación"
+SUPPORT_CONTACT_LABEL = "📞 Contactar soporte"
+TERMS_LABEL = "📜 Condiciones de uso"
 
-SUPPORT_TICKET_CREATED = (
-    "✅ Ticket <b>#{ticket_id}</b> creado.\n\n"
-    "Guardar el número te permitirá hacer seguimiento. Te responderemos por aquí."
-)
+# ------------------------------------------------------------------ factura
+
+# v1.5.0: nota de la factura (estilo BotUlp): una sola línea, sin tecnicismos.
+FACTURA_NOTE = "El pago será verificado antes de procesar tu pedido."
 
 # ------------------------------------------------------------------ errores
 

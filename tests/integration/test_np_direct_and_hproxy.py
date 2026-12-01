@@ -57,14 +57,15 @@ async def test_pago_directo_sin_dominio_flujo_completo(env, monkeypatch):
     client = await make_client(env, monkeypatch, 600)
     await client.start()
     await _walk_to_currency_screen(client)
-    assert "Criptomoneda de pago" in client.text()
+    assert "Elige la criptomoneda de pago" in client.text()
     # Sin dominio NO se ofrece «Elegir moneda al pagar» (auto): el pago
     # directo exige moneda explícita.
     assert "Elegir moneda al pagar" not in client.raw_text()
-    assert "dirección fija" in client.text()
+    assert "Se generará tu factura" in client.text()
 
     await client.press("BTC")
-    assert "Pago directo generado" in client.text()
+    assert "Factura de pago" in client.text()
+    assert "Dirección de pago" in client.text()
     assert "Dirección de pago" in client.text()
     assert "Envía exactamente" in client.text()
     assert "Abrir página de pago" not in client.raw_text()
@@ -79,7 +80,7 @@ async def test_pago_directo_sin_dominio_flujo_completo(env, monkeypatch):
         order_id = payment.order_id
 
     # «Verificar pago» antes de pagar: sin confirmación, pedido intacto
-    await client.press("Verificar pago")
+    await client.press("Ya pagué")
     async with env.sm() as session:
         order = await session.get(Order, order_id)
         assert order.status == "awaiting_payment"
@@ -239,7 +240,7 @@ async def test_catalogo_comercial_sin_etiquetas_ficticias(env, monkeypatch):
     async with env.sm() as session:
         await SettingsService(session, env.settings).set("live_orders_enabled", False)
         await session.commit()
-    await client.press("Menú principal")
+    await client.press("Volver al menú")
     await client.press("Comprar proxies")
     assert "Pre-activación" in client.text()
     assert "no acepta pagos" in client.text()
@@ -269,12 +270,13 @@ async def test_sin_monedas_configuradas_el_selector_usa_las_de_la_pasarela(env, 
     client = await make_client(env, monkeypatch, 620)
     await client.start()
     await _walk_to_currency_screen(client)
-    assert "Criptomoneda de pago" in client.text()
+    assert "Elige la criptomoneda de pago" in client.text()
     assert "Elegir moneda al pagar" not in client.raw_text()  # sin «auto»
 
     # El selector ofrece las monedas del comercio (mock: btc/eth/usdt/usdc/xmr/ton)
     await client.press("BTC")
-    assert "Pago directo generado" in client.text()
+    assert "Factura de pago" in client.text()
+    assert "Dirección de pago" in client.text()
     assert "Dirección de pago" in client.text()
 
     async with env.sm() as session:
@@ -282,7 +284,7 @@ async def test_sin_monedas_configuradas_el_selector_usa_las_de_la_pasarela(env, 
         assert payment.payment_id  # directo: consultable sin webhooks
         env.np.settle_payment(payment.payment_id, "finished")
 
-    await client.press("Verificar pago")
+    await client.press("Ya pagué")
     async with env.sm() as session:
         order = (await session.get(Order, payment.order_id))
         assert order.status == "completed"

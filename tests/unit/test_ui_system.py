@@ -1,4 +1,4 @@
-"""Invariantes del sistema de diseño (v1.1).
+"""Invariantes del sistema de diseño (v1.5).
 
 Verificaciones estructurales que aplican a TODA la interfaz:
 - callback_data dentro del límite de Telegram (64 bytes).
@@ -16,7 +16,7 @@ from app.bot import keyboards, texts
 from app.bot.keyboards import CALLBACK_DATA_LIMIT
 from app.bot.utils import (
     fmt_delivery,
-    fmt_invoice,
+    fmt_factura,
     fmt_lines,
     fmt_order,
     fmt_quote,
@@ -39,12 +39,9 @@ def _all_buttons():
         "main_menu(admin)": keyboards.main_menu(True),
         "back_home": keyboards.back_home(),
         "cancel_flow": keyboards.cancel_flow(),
-        "info_keyboard": keyboards.info_keyboard(),
-        "account_keyboard": keyboards.account_keyboard(True),
-        "account_keyboard(sin pedidos)": keyboards.account_keyboard(False),
+        "flow_cancel": keyboards.flow_cancel(),
         "support_keyboard": keyboards.support_keyboard("soporte_demo"),
         "support_keyboard(sin contacto)": keyboards.support_keyboard(""),
-        "ticket_cancel": keyboards.ticket_cancel(),
         "categories_keyboard": keyboards.categories_keyboard(["residential", "isp"]),
         "products_keyboard": keyboards.products_keyboard([product], "residential"),
         "product_card_keyboard(per_gb)": keyboards.product_card_keyboard(product, False),
@@ -58,7 +55,8 @@ def _all_buttons():
         "invoice_keyboard": keyboards.invoice_keyboard(3, "https://example.com/p/abc"),
         "invoice_keyboard(sin URL)": keyboards.invoice_keyboard(3, None),
         "order_status_keyboard": keyboards.order_status_keyboard(3),
-        "order_status_keyboard(cancelable)": keyboards.order_status_keyboard(3, True),
+        "order_status_keyboard(cancelable)": keyboards.order_status_keyboard(3, can_cancel=True),
+        "order_status_keyboard(con página)": keyboards.order_status_keyboard(3, pay_url="https://example.com/i"),
         "generate_country_keyboard": keyboards.generate_country_keyboard(3),
         "delivery_keyboard": keyboards.delivery_keyboard(3, True),
     }
@@ -111,9 +109,9 @@ def test_botones_de_salida_presentes_en_las_fabricas():
     for origin, markup in {
         "back_home": keyboards.back_home(),
         "cancel_flow": keyboards.cancel_flow(),
-        "info": keyboards.info_keyboard(),
+        "flow_cancel": keyboards.flow_cancel(),
         "support": keyboards.support_keyboard("soporte_demo"),
-        "ticket_cancel": keyboards.ticket_cancel(),
+        "support(sin contacto)": keyboards.support_keyboard(""),
         "products": keyboards.products_keyboard(
             [type("P", (), {"id": 3, "name": "X", "provider_product_id": "x"})()], "r"),
         "delivery": keyboards.delivery_keyboard(3, False),
@@ -121,7 +119,7 @@ def test_botones_de_salida_presentes_en_las_fabricas():
         assert markup.inline_keyboard, origin
         labels = [b.text for row in markup.inline_keyboard for b in row]
         assert any(
-            ("‹" in t) or ("Cancelar" in t) or ("Menú" in t) or ("Mis productos" in t)
+            ("‹" in t) or ("«" in t) or ("Cancelar" in t) or ("Menú" in t)
             for t in labels
         ), (origin, labels)
 
@@ -143,21 +141,24 @@ def test_textos_de_pantalla_dentro_del_limite():
         "price_amount_usd_cents": 200, "pay_currency": "btc",
         "invoice_url": "https://example.com/p/" + "x" * 120,
     })()
+    payment_directo = type("Pay", (), {
+        "price_amount_usd_cents": 200, "pay_currency": "btc",
+        "invoice_url": None,
+        "raw_payload": {"pay_address": "0x" + "a" * 40, "pay_amount": "0.0025"},
+    })()
     screens = [
         texts.WELCOME,
         texts.MENU_TITLE,
         texts.TERMS_TEXT.format(version="1.0-20261130"),
-        texts.GUIDE_TEXT,
         texts.SUPPORT_MENU,
-        texts.SUPPORT_ASK_SUBJECT,
-        texts.SUPPORT_ASK_MESSAGE,
-        texts.SUPPORT_TICKET_CREATED.format(ticket_id=42),
+        texts.SUPPORT_UNCONFIGURED,
         texts.ERROR_GENERIC,
         texts.SUSPENDED_TEXT.format(reason="motivo " * 100),
         texts.SELECTION_EXPIRED,
-        fmt_order(order),
+        fmt_order(order, product_name="Residencial Lite"),
         fmt_quote(quote, "Residencial Lite", "1.0-20261130"),
-        fmt_invoice(payment),
+        fmt_factura(order, payment, "Residencial Lite"),
+        fmt_factura(order, payment_directo, "Residencial Lite"),
         fmt_delivery(order, {"kind": "plan", "plan_id": "p" * 60, "gb_left": 12}),
         fmt_delivery(order, {"kind": "proxies", "proxies": [
             {"host": "10.0.0.1", "port": 8000, "user": "u", "pass": "p"}] * 10}),

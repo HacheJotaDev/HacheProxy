@@ -34,6 +34,7 @@ from app.bot.keyboards import (
     currency_keyboard,
     invoice_keyboard,
     main_menu,
+    order_cancelled_keyboard,
     order_status_keyboard,
     period_keyboard,
     product_card_keyboard,
@@ -41,7 +42,7 @@ from app.bot.keyboards import (
     quantity_keyboard,
 )
 from app.bot.states import PurchaseStates
-from app.bot.utils import esc, fmt_invoice, fmt_order, fmt_product_card, fmt_quote, safe_edit
+from app.bot.utils import esc, fmt_factura, fmt_order, fmt_product_card, fmt_quote, safe_edit
 from app.db.models import Product
 from app.logging_setup import get_logger
 from app.services.orders import LimitsExceeded, OrderError, QuantityError
@@ -75,6 +76,11 @@ def _suspended_guard(user) -> str | None:
 
 @router.callback_query(MenuCB.filter(F.action == "buy"))
 async def show_categories(call: CallbackQuery, bundle, user, state: FSMContext):
+    await _render_categories(call, bundle, user, state)
+
+
+async def _render_categories(call: CallbackQuery, bundle, user, state: FSMContext) -> None:
+    """Pantalla de categorías (entrada de la compra y de «Cambiar plan»)."""
     await state.clear()
     suspended = _suspended_guard(user)
     if suspended:
@@ -380,16 +386,12 @@ async def accept_terms(call: CallbackQuery, callback_data: ConfCB, bundle, user,
         currencies = await bundle.payments.merchant_currencies_safe()
     if currencies:
         await state.set_state(PurchaseStates.waiting_currency)
+        # v1.5.0: texto breve y comercial — los detalles técnicos del modo
+        # de pago (página alojada vs dirección directa) no son para el cliente.
         await safe_edit(
             call.message,
-            "<b>💱 Criptomoneda de pago</b>\n\n" + (
-                "Elige con qué moneda pagarás. También puedes dejar que se "
-                "determine al abrir la factura."
-                if has_public_url
-                else "Elige con qué moneda pagarás. Al no haber dominio "
-                     "público configurado, el pago se hace a una dirección "
-                     "fija y hay que elegir moneda."
-            ),
+            "<b>💱 Elige la criptomoneda de pago</b>\n\n"
+            "Se generará tu factura en la moneda que elijas:",
             currency_keyboard(product.id, currencies, allow_auto=has_public_url),
         )
         await call.answer()
@@ -582,10 +584,15 @@ async def _create_order_and_invoice(
         return
 
     await state.clear()
-    # v1.3.1: aquí el gate ya solo puede estar activo — con la pre-activación
-    # no se emite factura (ver arriba), así que no hace falta nota posterior.
-    text = f"{fmt_order(order)}\n\n{fmt_invoice(payment)}"
-    await safe_edit(call.message, text, invoice_keyboard(order.id, payment.invoice_url))
+    # v1.5.0: factura estilo BotUlp — producto, cantidad e importe, con la
+    # nota de verificación y la distribución de botones de la captura.
+    product_row = await bundle.catalog.get(order.product_id)
+    name = (product_row.name or product_row.provider_product_id) if product_row else order.provider_product_id
+    await safe_edit(
+        call.message,
+        fmt_factura(order, payment, product_name=name),
+        invoice_keyboard(order.id, payment.invoice_url),
+    )
     await call.answer()
 
 
@@ -644,10 +651,27 @@ async def check_payment(call: CallbackQuery, callback_data: PayCB, bundle, user)
                           "llega en cuanto el proveedor detecta la transacción.",
         "error_verificacion": "⚠️ No se pudo verificar ahora; inténtalo más tarde.",
     }.get(outcome, f"Estado actual: {esc(order.status)}")
+    # v1.5.0: nombre comercial + «Pagar ahora» si sigue esperando pago con
+    # página alojada; cancelación solo si aún se puede cancelar.
+    product_row = await bundle.catalog.get(order.product_id)
+    name = (product_row.name or product_row.provider_product_id) if product_row else order.provider_product_id
+    pay_url = None
+    if order.status == "awaiting_payment":
+        from sqlalchemy import select
+
+        from app.db.models import Payment
+
+        res = await bundle.session.execute(
+            select(Payment).where(Payment.order_id == order.id).order_by(Payment.id.desc())
+        )
+        payment = res.scalars().first()
+        pay_url = payment.invoice_url if payment else None
     await safe_edit(
         call.message,
-        f"{fmt_order(order)}\n\n{status_note}",
-        order_status_keyboard(order.id, can_cancel=(order.status == "awaiting_payment")),
+        f"{fmt_order(order, product_name=name)}\n\n{status_note}",
+        order_status_keyboard(
+            order.id, pay_url=pay_url, can_cancel=(order.status == "awaiting_payment")
+        ),
     )
 
 
@@ -660,11 +684,36 @@ async def cancel_order(call: CallbackQuery, callback_data: PayCB, bundle, user):
     ok = await bundle.orders.cancel_pending(order, "Cancelado por el usuario.", actor="client")
     await call.answer("Pedido cancelado." if ok else "El pedido ya no puede cancelarse en este estado.",
                       show_alert=True)
-    await safe_edit(
-        call.message,
-        f"{fmt_order(order)}\n\n" + ("✕ Pedido cancelado." if ok else "No se canceló: el estado actual no lo permite."),
-        reply_markup=back_home(),
-    )
+    product_row = await bundle.catalog.get(order.product_id)
+    name = (product_row.name or product_row.provider_product_id) if product_row else order.provider_product_id
+    if ok:
+        await safe_edit(
+            call.message,
+            f"{fmt_order(order, product_name=name)}\n\n✕ Pedido cancelado. No se ha cobrado nada.",
+            reply_markup=order_cancelled_keyboard(),
+        )
+    else:
+        await safe_edit(
+            call.message,
+            f"{fmt_order(order, product_name=name)}\n\nNo se canceló: el estado actual no lo permite.",
+            reply_markup=back_home(),
+        )
+
+
+@router.callback_query(PayCB.filter(F.action == "change_plan"))
+async def change_plan(call: CallbackQuery, callback_data: PayCB, bundle, user, state: FSMContext):
+    """v1.5.0: «🔁 Cambiar plan» de la factura (estilo BotUlp).
+
+    Cancela el pedido pendiente (sin cobro) y vuelve a la selección de
+    productos para elegir otro plan. Si el pedido ya no se puede cancelar
+    (p. ej. ya pagado), se vuelve igualmente al catálogo: la factura
+    anterior sigue en su mensaje por si el cliente ya pagó.
+    """
+    order = await bundle.orders.get_for_user(user.id, callback_data.order_id)
+    if order is not None and order.status == "awaiting_payment":
+        await bundle.orders.cancel_pending(order, "Cambio de plan del cliente.", actor="client")
+    await call.answer("Elige otro plan:")
+    await _render_categories(call, bundle, user, state)
 
 
 @router.callback_query(F.data == "noop")

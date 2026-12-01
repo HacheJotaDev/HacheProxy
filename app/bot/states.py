@@ -10,11 +10,6 @@ class PurchaseStates(StatesGroup):
     waiting_currency = State()
 
 
-class SupportStates(StatesGroup):
-    waiting_subject = State()
-    waiting_message = State()
-
-
 class DeliveryStates(StatesGroup):
     waiting_count = State()
 

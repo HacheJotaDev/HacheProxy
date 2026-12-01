@@ -520,7 +520,7 @@ class OrderService:
                         "plan_id": plan.plan_id if plan else None,
                         "provider_order_id": order.provider_order_id,
                         "gb_total": order.quantity,
-                        "note": "Genera tus líneas de proxy desde «Mis productos».",
+                        "note": "Genera tus líneas de proxy desde «Mis proxies».",
                     }
                 )
             else:
@@ -547,7 +547,7 @@ class OrderService:
             await self.notifier.user_message(
                 user.telegram_id,
                 f"✅ Tu pedido <b>{order.number}</b> está completado. "
-                "Revisa «Mis productos» para usar tus proxies.",
+                "Revisa «Mis proxies» para usar tus proxies.",
             )
         await self.notifier.admin_alert(f"📦 Pedido {order.number} completado (costo {fmt_usd(charge)}).")
 
