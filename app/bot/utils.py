@@ -150,7 +150,7 @@ def fmt_product_card(p: Product, mock: bool = False, unit_price_cents: int | Non
     motor EN CADA render con el recargo o el precio directo vigentes:
     cambiar el precio en el panel se refleja al instante (rotativo)."""
     lines = [
-        f"<b>📦 {esc(p.name or p.provider_product_id)}</b>",
+        f"<b>🛡 {esc(p.name or p.provider_product_id)}</b>",
         "",
         f"<i>{esc(p.description)}</i>" if p.description else "",
         f"· Unidad: {esc(p.unit)}",
@@ -176,7 +176,7 @@ def fmt_quote(q: Quote, product_name: str) -> str:
     lines = [
         "<b>🧾 Resumen del pedido</b>",
         "",
-        f"📦 Producto: <b>{esc(product_name)}</b>",
+        f"🛡 Producto: <b>{esc(product_name)}</b>",
         f"📊 Cantidad: <b>{q.quantity} {esc(q.unit_label)}</b>",
     ]
     if q.country:
@@ -219,7 +219,7 @@ def fmt_factura(order: Order, payment, product_name: str | None = None) -> str:
 
     💳 Factura de pago
 
-    📦 Producto: Residential Lite
+    🛡 Producto: Residential Lite
     📊 Cantidad: 5 GB
     💰 Importe: $X.XX USD
 
@@ -235,7 +235,7 @@ def fmt_factura(order: Order, payment, product_name: str | None = None) -> str:
     lines = [
         "<b>💳 Factura de pago</b>",
         "",
-        f"📦 Producto: <b>{esc(product_name or order.provider_product_id)}</b>",
+        f"🛡 Producto: <b>{esc(product_name or order.provider_product_id)}</b>",
         f"📊 Cantidad: <b>{order.quantity} {esc(order.unit_label)}</b>",
     ]
     if order.country:
@@ -255,7 +255,7 @@ def fmt_factura(order: Order, payment, product_name: str | None = None) -> str:
 
 
 def fmt_delivery(order: Order, result: dict | None) -> str:
-    header = f"<b>📦 Entrega del pedido {esc(order.number)}</b>\n"
+    header = f"<b>🛡 Entrega del pedido {esc(order.number)}</b>\n"
     if not result:
         return header + "\nEl pedido no tiene entrega registrada todavía."
     kind = result.get("kind")
@@ -286,18 +286,25 @@ def fmt_delivery(order: Order, result: dict | None) -> str:
     return header + "\n<pre>" + esc(str(result)[:1500]) + "</pre>"
 
 
+def _texto_de_linea(line) -> str:
+    """Una línea de proxy como texto host:puerto:usuario:contraseña."""
+    if isinstance(line, str):
+        return line
+    return f"{line.get('host')}:{line.get('port')}:{line.get('user')}:{line.get('pass')}"
+
+
 def fmt_lines(lines: list, label: str = "", sticky_note: str = "") -> str:
-    """v1.6.11: entrega de líneas con su configuración (tipo y sesión).
+    """v1.8.3: entrega de líneas con su configuración (tipo y sesión).
 
     `label` es «rotativa» (rotación global) o el código del país;
-    `sticky_note` describe el comportamiento («IP fija» / «IP cambiante").
-    Las líneas van en un bloque <pre> para copiar con un toque."""
+    `sticky_note` describe el comportamiento («IP fija» / «IP cambiante»).
+    Cada proxy viaja en su PROPIO <code> con parse_mode HTML (petición del
+    propietario): un toque sobre una línea la copia completa, sin arrastrar
+    a las demás. Antes iban todas dentro de un único bloque <pre>."""
     if not lines:
         return "⚠️ No se generaron líneas. Inténtalo de nuevo."
     body = "\n".join(
-        line if isinstance(line, str) else
-        f"{line.get('host')}:{line.get('port')}:{line.get('user')}:{line.get('pass')}"
-        for line in lines[:20]
+        f"<code>{esc(_texto_de_linea(line))}</code>" for line in lines[:20]
     )
     head = "🔑 <b>Líneas generadas</b>"
     meta: list[str] = []
@@ -309,6 +316,6 @@ def fmt_lines(lines: list, label: str = "", sticky_note: str = "") -> str:
         meta.append(f"⚙️ Sesión: <b>{esc(sticky_note)}</b>")
     return (
         f"{head}\n" + "\n".join(meta) + "\n\n"
-        f"<pre>{esc(body)}</pre>\n\n"
+        f"{body}\n\n"
         "♻️ <i>Puedes generar líneas nuevas cuando quieras desde «Mis proxies».</i>"
     )

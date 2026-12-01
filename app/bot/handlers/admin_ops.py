@@ -375,10 +375,15 @@ async def _render_client_view(call: CallbackQuery, bundle, uid: int) -> None:
     if target is None:
         return
     stats = await users_service.user_stats(bundle.session, target)
+    # v1.8.3: solo pedidos reales (los intentos cancelados/fallidos no
+    # cuentan) y plural concordado («1 completado» / «2 completados»). Así
+    # la ficha cuadra con la línea «Pedidos» del dashboard.
+    completados = stats["completed_orders"]
     items = [
         f"Telegram: <code>{target.telegram_id}</code> @{esc(target.username or '')}",
         f"Estado: {'✅ activo' if target.status == 'active' else '⛔ suspendido'}",
-        f"Pedidos: {stats['total_orders']} ({stats['completed_orders']} completados)",
+        f"Pedidos: {stats['total_orders']} "
+        f"({completados} completado{'' if completados == 1 else 's'})",
         f"Total gastado: {fmt_usd(stats['total_spent_cents'])}",
     ]
     if target.status != "active":
@@ -394,14 +399,21 @@ async def _render_client_view(call: CallbackQuery, bundle, uid: int) -> None:
 
 
 async def _render_clients_list(call: CallbackQuery, bundle) -> None:
-    """Pinta la lista de clientes (sin responder el callback)."""
+    """Pinta la lista de clientes (sin responder el callback).
+    v1.8.3: cada cliente muestra sus pedidos REALES («· 2 pedidos»); los
+    que solo abrieron el bot se ven limpios, sin ruido."""
     users = await users_service.list_users(bundle.session, limit=10)
+    counts = await users_service.orders_count_by_user(
+        bundle.session, [u.id for u in users]
+    )
     lines = ["<b>👥 Últimos clientes</b>", ""]
     rows = []
     for u in users:
         role = "🛠" if u.role == "admin" else "👤"
         mark = "" if u.status == "active" else " · ⛔ suspendido"
-        lines.append(f"{role} <code>{u.telegram_id}</code> @{esc(u.username or '')}{mark}")
+        n = counts.get(u.id, 0)
+        pedidos = f" · {n} pedido{'s' if n != 1 else ''}" if n else ""
+        lines.append(f"{role} <code>{u.telegram_id}</code> @{esc(u.username or '')}{mark}{pedidos}")
         rows.append([btn(f"Ver {u.telegram_id}", AdminCB(section="clients", action="view", arg=str(u.id)).pack())])
     rows.append([btn("‹ Panel", AdminCB(section="dash").pack())])
     await safe_edit(call.message, "\n".join(lines), kb(rows))

@@ -70,6 +70,18 @@ router = Router(name="admin")
 router.message.filter(AdminFilter())
 router.callback_query.filter(AdminFilter())
 
+# v1.8.3: estados que cuentan como pedido REAL en el panel. Cada checkout
+# abandonado (el cliente se arrepiente, la factura expira, la pasarela
+# rechaza la solicitud) dejaba un registro «cancelled» y el dashboard
+# llegaba a «1 completado · 1 esperando pago · 5 cancelados» cuando la
+# tienda solo había vendido 1 pedido real de $1.00. La línea «Pedidos» del
+# dashboard y las fichas de cliente cuentan SOLO pedidos vivos: el panel
+# cuadra con lo que de verdad pasó. El historial completo sigue en la base
+# de datos y la auditoría; solo cambia lo que se MUESTRA.
+PEDIDOS_VIVOS = frozenset({
+    "completed", "awaiting_payment", "paid", "provisioning", "review", "refunded",
+})
+
 
 def _admin_kb(pending: int = 0, live: bool = False) -> InlineKeyboardMarkup:
     """v1.8.0: panel limpio — Alertas, Productos y precios, Clientes,
@@ -137,7 +149,8 @@ async def _dashboard(bundle) -> tuple[str, InlineKeyboardMarkup]:
         "refunded": ("reembolsado", "reembolsados"),
     }
     orders_line = " · ".join(
-        f"{v} {ORDER_ES.get(k, (k, k))[v > 1]}" for k, v in status_counts.items() if v
+        f"{v} {ORDER_ES.get(k, (k, k))[v > 1]}"
+        for k, v in status_counts.items() if v and k in PEDIDOS_VIVOS
     ) or "ninguno todavía"
     dinero = box("💰 Dinero", [
         f"Ganancia de hoy: {fmt_usd(ledger.net_profit_cents(sums_today))}",
@@ -533,7 +546,7 @@ async def update_section(call: CallbackQuery, callback_data: AdminCB, bundle, st
             return
         detalles = [
             f"Versión instalada: <b>v{esc(report.new_version)}</b> (antes v{esc(report.old_version)})",
-            "📦 Dependencias: " + ("✅ actualizadas" if report.pip_ok else f"⚠️ revisar log ({esc(report.pip_detail[:120])})"),
+            "🛡 Dependencias: " + ("✅ actualizadas" if report.pip_ok else f"⚠️ revisar log ({esc(report.pip_detail[:120])})"),
             "🗃 Migraciones: " + ("✅ aplicadas" if report.alembic_ok else f"⚠️ revisar log ({esc(report.alembic_detail[:120])})"),
         ]
         await safe_edit(

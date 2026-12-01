@@ -616,7 +616,7 @@ async def check_payment(call: CallbackQuery, callback_data: PayCB, bundle, user)
         payment = res.scalars().first()
         pay_url = payment.invoice_url if payment else None
     # v1.7.0 (BUG-G): pedido COMPLETADO → acceso directo a la entrega
-    # («🔑 Generar líneas» / «📦 Mis proxies») sin dar la vuelta al menú.
+    # («🔑 Generar líneas» / «🛡 Mis proxies») sin dar la vuelta al menú.
     if order.status == "completed":
         result = bundle.secret_box.unseal(order.result)
         has_plan = bool(result and result.get("kind") == "plan" and result.get("plan_id"))

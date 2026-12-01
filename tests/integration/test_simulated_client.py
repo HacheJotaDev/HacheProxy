@@ -51,13 +51,16 @@ async def test_menu_principal_y_pantallas_informativas(env, monkeypatch):
 
     # v1.6.2: menú limpio — 3 acciones del cliente; sin contacto
     # configurado no aparece el botón «Contacto». v1.8.2: 🛒 y 📋 viajan como
-    # ICONO premium del botón (etiqueta limpia); 📦 aún no tiene ID premium.
+    # ICONO premium del botón (etiqueta limpia). v1.8.3: 🛡 también
+    # (sustituye a 📦, que no tenía ID premium).
     labels = [b.get("text") or "" for b in client.buttons()]
     assert labels == [
-        "Comprar proxies", "📦 Mis proxies",
+        "Comprar proxies", "Mis proxies",
         "Mis pedidos",
     ], labels
     assert client.buttons()[0]["icon_custom_emoji_id"] == EMOJIS["🛒"]
+    # v1.8.3: «Mis proxies» con icono premium de escudo (ID del propietario).
+    assert client.buttons()[1]["icon_custom_emoji_id"] == EMOJIS["🛡"]
 
     # Sin pantalla de soporte ni de condiciones dentro del bot (v1.6.2).
     assert not client.has_button("Soporte")

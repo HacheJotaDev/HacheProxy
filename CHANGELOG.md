@@ -2,6 +2,51 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.8.3] — 2026-12-02
+
+**Panel que cuadra + proxy copiable con `<code>` + 🛡 premium (ID nuevo)
+en vez de 📦**, tras el reporte del propietario: «Si te das cuenta no
+cuadra, si solo han hecho un pedido de 1 USD»; «cuando genera la proxy
+usa `<code>` con parse_mode HTML para que el usuario pueda copiar su
+proxy»; «en vez de ese vas a usar este 🛡 = 5994763481713217957».
+
+### Añadido
+- **Proxy copiable con un toque (parse_mode HTML):** cada línea generada
+  viaja ahora en su PROPIO `<code>` (antes iban todas dentro de un único
+  bloque `<pre>` conjunto). Un toque sobre una línea la copia completa,
+  sin arrastrar a las demás — exactamente lo pedido para «copiar su
+  proxy generado». El contenido sigue escapado: ningún proxy rompe el
+  HTML del mensaje.
+
+### Corregido
+- **BUG-STATS-1 — el panel ya cuadra con la realidad:** los intentos de
+  compra cancelados o fallidos dejan de contarse como pedidos, tanto en
+  la tarjeta «💰 Dinero» del dashboard como en la ficha y la lista de
+  clientes. Cada checkout abandonado (arrepentimiento, factura expirada,
+  solicitud rechazada por la pasarela) dejaba un registro «cancelled» y
+  el panel llegaba a «Pedidos: 1 completado · 1 esperando pago ·
+  5 cancelados» cuando la tienda solo había vendido 1 pedido real de
+  $1.00 — y la ficha del cliente mostraba «Pedidos: 3 (1 completados)».
+  Ahora esa misma tienda muestra «Pedidos: 1 completado · 1 esperando
+  pago» y la ficha «Pedidos: 1 (1 completado)», en línea con
+  «Total gastado: $1.00». La contabilidad completa NO se toca: sigue
+  íntegra en la base de datos y la auditoría; solo cambia lo que el
+  panel MUESTRA.
+- **Plural concordado en la ficha del cliente:** «1 completado» /
+  «2 completados» (antes «1 completados»).
+
+### Cambiado
+- **🛡 reemplaza a 📦 en TODA la interfaz** (petición del propietario):
+  «Mis proxies» (texto y botón), entregas, pedidos, ficha de producto,
+  cotización, factura, aviso de actualización y alertas al admin. 📦 no
+  tenía ID premium (se veía el emoji normal en medio de la interfaz
+  premium); 🛡 viaja como emoji premium en los textos (ID nuevo
+  5994763481713217957, que sustituye al anterior del catálogo) y como
+  ICONO premium en los botones (Bot API 9.4), con la etiqueta limpia.
+- **Lista de clientes con actividad real:** cada cliente muestra cuántos
+  pedidos reales tiene («· 2 pedidos»); los que solo abrieron el bot se
+  ven limpios, sin ruido.
+
 ## [1.8.2] — 2026-12-02
 
 **Emojis premium en TODOS los botones (Bot API 9.4) + 3.ª tanda de IDs +

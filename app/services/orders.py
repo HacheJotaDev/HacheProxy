@@ -905,7 +905,7 @@ class OrderService:
             order.result = self.box.seal(
                 {"kind": "pending_delivery", "provider_order_id": order.provider_order_id}
             )
-            await self.notifier.admin_alert(f"📦 Pedido {order.number} completado pero la entrega falló: {exc}")
+            await self.notifier.admin_alert(f"🛡 Pedido {order.number} completado pero la entrega falló: {exc}")
 
         if user:
             user.total_orders = (user.total_orders or 0) + 1
@@ -925,7 +925,7 @@ class OrderService:
                 f"✅ Tu pedido {order.number} está completado. "
                 "Revisa «Mis proxies» para usar tus proxies.",
             )
-        await self.notifier.admin_alert(f"📦 Pedido {order.number} completado (costo {fmt_usd(cost)}).")
+        await self.notifier.admin_alert(f"🛡 Pedido {order.number} completado (costo {fmt_usd(cost)}).")
 
     # ---------------------------------------------------------------- regeneración de líneas
 

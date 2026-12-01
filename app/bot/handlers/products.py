@@ -51,18 +51,18 @@ async def my_products(call: CallbackQuery, bundle, user):
     if not orders:
         await safe_edit(
             call.message,
-            "<b>📦 Mis proxies</b>\n\n"
+            "<b>🛡 Mis proxies</b>\n\n"
             "Aún no tienes proxies. Cuando completes una compra aparecerán "
             "aquí, listos para usar.",
             reply_markup=kb([[btn("🛒 Comprar proxies", MenuCB(action="buy").pack())], [btn("« Volver al menú", MenuCB(action="home").pack())]]),
         )
         await call.answer()
         return
-    rows = [[btn(f"📦 {esc(o.number)}", DelivCB(action="show", order_id=o.id).pack())] for o in orders]
+    rows = [[btn(f"🛡 {esc(o.number)}", DelivCB(action="show", order_id=o.id).pack())] for o in orders]
     rows.append([btn("« Volver al menú", MenuCB(action="home").pack())])
     await safe_edit(
         call.message,
-        "<b>📦 Mis proxies</b>\n\nSelecciona un pedido para ver su entrega:",
+        "<b>🛡 Mis proxies</b>\n\nSelecciona un pedido para ver su entrega:",
         kb(rows),
     )
     await call.answer()

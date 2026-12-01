@@ -166,7 +166,7 @@ def main_menu(is_admin: bool = False, support_username: str = "") -> InlineKeybo
     soporte: menos pantallas, menos ruido."""
     rows = [
         [btn("🛒 Comprar proxies", MenuCB(action="buy").pack()),
-         btn("📦 Mis proxies", MenuCB(action="products").pack())],
+         btn("🛡 Mis proxies", MenuCB(action="products").pack())],
         [btn("📋 Mis pedidos", MenuCB(action="history").pack())],
     ]
     if support_username:
@@ -367,7 +367,7 @@ def delivery_keyboard(order_id: int, has_plan: bool) -> InlineKeyboardMarkup:
     rows = []
     if has_plan:
         rows.append([btn("🔑 Generar líneas de proxy", DelivCB(action="entry", order_id=order_id).pack())])
-    rows.append([btn("📦 Mis proxies", MenuCB(action="products").pack()), home_btn()])
+    rows.append([btn("🛡 Mis proxies", MenuCB(action="products").pack()), home_btn()])
     return kb(rows)
 
 

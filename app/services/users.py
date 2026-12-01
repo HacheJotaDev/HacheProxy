@@ -87,9 +87,16 @@ async def accept_terms(session, user: User, version: str) -> None:
 
 
 async def user_stats(session, user: User) -> dict:
+    """v1.8.3: SOLO pedidos reales — los intentos de compra cancelados o
+    fallidos ya no cuentan (antes la ficha llegaba a «Pedidos: 3
+    (1 completados)» con una única compra real). Así la ficha cuadra con
+    la línea «Pedidos» del dashboard y con «Total gastado»."""
+    no_reales = ("cancelled", "failed")
     orders_total = (
         await session.execute(
-            select(func.count(Order.id)).where(Order.user_id == user.id)
+            select(func.count(Order.id)).where(
+                Order.user_id == user.id, Order.status.notin_(no_reales)
+            )
         )
     ).scalar_one()
     orders_completed = (
@@ -102,6 +109,20 @@ async def user_stats(session, user: User) -> dict:
         "completed_orders": int(orders_completed),
         "total_spent_cents": int(user.total_spent_cents),
     }
+
+
+async def orders_count_by_user(session, user_ids: list[int]) -> dict[int, int]:
+    """v1.8.3: pedidos REALES por usuario (sin intentos cancelados/fallidos),
+    para pintar la actividad de cada cliente en la lista del panel."""
+    if not user_ids:
+        return {}
+    no_reales = ("cancelled", "failed")
+    res = await session.execute(
+        select(Order.user_id, func.count(Order.id))
+        .where(Order.user_id.in_(user_ids), Order.status.notin_(no_reales))
+        .group_by(Order.user_id)
+    )
+    return {uid: int(n) for uid, n in res.all()}
 
 
 async def list_users(session, limit: int = 20) -> list[User]:

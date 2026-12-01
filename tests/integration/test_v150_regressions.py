@@ -1,7 +1,7 @@
 """Regresiones v1.5.0 — rediseño integral de la experiencia de usuario.
 
 Estilo BotUlp (facturas alojadas, menú minimal, soporte directo):
-- Factura de pago: mensaje con 📦 Producto / 📊 Cantidad / 💰 Importe y la
+- Factura de pago: mensaje con 🛡 Producto / 📊 Cantidad / 💰 Importe y la
   nota «El pago será verificado antes de procesar tu pedido», con la
   distribución de botones exacta: 💳 Pagar ahora / 🔄 Ya pagué | 🔁 Cambiar
   plan / ❌ Cancelar pago / 📞 Soporte / « Volver al menú.
@@ -68,7 +68,7 @@ async def test_factura_hospedada_estilo_botulp(env, monkeypatch):
     text = client.text()
     # Estructura del mensaje según la captura de referencia.
     assert text.startswith("💳 Factura de pago")
-    assert "📦 Producto: Residencial Lite (demo)" in text
+    assert "🛡 Producto: Residencial Lite (demo)" in text
     assert "📊 Cantidad: 5 GB" in text
     assert "💰 Importe: $4.00 USD" in text
     assert "El pago será verificado antes de procesar tu pedido." in text
@@ -100,7 +100,7 @@ async def test_factura_alojada_tambien_sin_dominio_publico(env, monkeypatch):
 
     text = client.text()
     assert text.startswith("💳 Factura de pago")
-    assert "📦 Producto: Residencial Lite (demo)" in text
+    assert "🛡 Producto: Residencial Lite (demo)" in text
     assert "📊 Cantidad: 5 GB" in text
     assert "💰 Importe: $4.00 USD" in text
     assert "El pago será verificado antes de procesar tu pedido." in text
@@ -164,7 +164,7 @@ async def test_menu_cliente_exacto_y_panel_solo_para_admins(env, monkeypatch):
     client = await make_client(env, monkeypatch, 315)
     await client.start()
     assert _button_rows(client) == [
-        ["Comprar proxies", "📦 Mis proxies"],
+        ["Comprar proxies", "Mis proxies"],
         ["Mis pedidos"],
     ]
     assert not client.has_button("Panel de administración")
@@ -187,7 +187,7 @@ async def test_menu_cliente_exacto_y_panel_solo_para_admins(env, monkeypatch):
     assert "Panel de administración" in admin.text()
     await admin.press("Volver al menú del cliente")
     assert _button_rows(admin) == [
-        ["Comprar proxies", "📦 Mis proxies"],
+        ["Comprar proxies", "Mis proxies"],
         ["Mis pedidos"],
         ["Panel de administración"],
     ]
@@ -217,9 +217,10 @@ async def test_contacto_directo_en_el_menu(env, monkeypatch):
     await client.start()
 
     labels = [t for row in _button_rows(client) for t in row]
-    # v1.8.2: 🛒 y 📋 viajan como icono premium (etiqueta limpia); 📦 sin ID.
+    # v1.8.2: 🛒 y 📋 viajan como icono premium (etiqueta limpia). v1.8.3:
+    # 🛡 también (sustituye a 📦, que no tenía ID premium).
     assert labels == [
-        "Comprar proxies", "📦 Mis proxies",
+        "Comprar proxies", "Mis proxies",
         "Mis pedidos", "Contacto",
     ], labels
     urls = [b.get("url") for b in client.buttons() if b.get("url")]
@@ -362,7 +363,7 @@ async def test_help_breve_sin_manual(env, monkeypatch):
     assert len(start_text) < 320
     assert "Guía" not in start_text
     assert _button_rows(client) == [
-        ["Comprar proxies", "📦 Mis proxies"],
+        ["Comprar proxies", "Mis proxies"],
         ["Mis pedidos"],
     ]
 
