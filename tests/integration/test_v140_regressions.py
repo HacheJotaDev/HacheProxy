@@ -224,7 +224,7 @@ async def test_informe_de_costos_en_el_panel(env, monkeypatch):
 
 
 async def test_catalogo_admin_muestra_precio_pendiente(env, monkeypatch):
-    """Sin verificar: el catálogo muestra «Precio pendiente de verificar»."""
+    """Sin verificar: el catálogo muestra «Costo pendiente de verificar»."""
     async with env.sm() as session:
         bundle = env.container.bundle(session)
         assert (await bundle.catalog.sync_catalog(env.hp))["ok"]
@@ -233,13 +233,13 @@ async def test_catalogo_admin_muestra_precio_pendiente(env, monkeypatch):
     await admin.start()
     await admin.send("/admin")
     await admin.press("Catálogo")
-    assert "Precio pendiente de verificar" in admin.text()
+    assert "Costo pendiente de verificar" in admin.text()
     assert "$0.00" not in admin.text()
     # Verificar desde el panel: el coste real sustituye al pendiente.
     await admin.press("Verificar costes")
     # El coste verificado sustituye al pendiente (los no disponibles sin
     # verificar no molestan: no se venden de todos modos).
-    assert "costo $0.40/GB" in admin.text()
+    assert "Costo $0.40/GB" in admin.text()
     assert "$0.00" not in admin.text()
 
 

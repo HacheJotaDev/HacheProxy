@@ -92,6 +92,27 @@ class PricingService:
         out.source = chosen.scope
         return out
 
+    async def unit_price_cents(self, product: Product) -> int | None:
+        """Precio de venta por unidad para LISTADOS (v1.6.4): el directo del
+        dueño si existe; si no, costo + recargo vigente (regla > global).
+
+        Se recalcula EN CADA render — el precio publicado sigue al panel
+        (rotativo, nunca un valor guardado en la sincronización). El importe
+        exacto (comisiones y suelo) se fija al cotizar.
+        """
+        if product.price_override_cents is not None:
+            return int(product.price_override_cents)
+        if product.cost_cents is None:
+            return None
+        if product.cost_is_final_resale:
+            return int(product.cost_cents)
+        rule = await self._resolve_rule(product)
+        if rule.markup_percent is not None:
+            markup = Decimal(str(rule.markup_percent))
+        else:
+            markup = await self.svc.get_markup_percent()
+        return apply_markup(int(product.cost_cents), markup)
+
     async def quote(
         self,
         product: Product,
@@ -123,36 +144,47 @@ class PricingService:
             cost_unit = int(product.cost_cents)
             cost_total = cost_unit * quantity
 
-        # Recargo con precedencia y guardia anti doble recargo
-        rule = await self._resolve_rule(product)
-        if product.cost_is_final_resale:
-            markup = Decimal("0")
-            source = "resale_final"
-        elif rule.markup_percent is not None:
-            markup = Decimal(str(rule.markup_percent))
-            source = rule.source
-        else:
-            markup = await self.svc.get_markup_percent()
-            source = "global_setting"
-
-        base_price = apply_markup(cost_total, markup)
-
-        # Comisiones (modo opcional) — por regla o configuración global
-        include_fees = rule.include_fees if rule.include_fees is not None else await self.svc.get_include_fees()
         fee_percent = await self.svc.get_fee_percent()
-        price = price_with_fees(base_price, fee_percent) if include_fees else base_price
 
-        # Suelo de precio: producto > regla > global
-        floor_candidates = [
-            int(product.min_price_cents or 0),
-            int(rule.min_price_cents or 0),
-            await self.svc.get_price_floor_cents(),
-        ]
-        floor = max(floor_candidates)
-        min_applied = False
-        if price < floor:
-            price = floor
-            min_applied = True
+        # v1.6.4: PRECIO DIRECTO del dueño — EXACTO. Ni recargo, ni
+        # comisiones, ni suelo, ni umbral de beneficio lo mueven: lo que el
+        # dueño fija en el Catálogo es lo que el cliente paga por unidad.
+        override = product.price_override_cents
+        if override is not None:
+            price = int(override) * quantity
+            markup = Decimal("0")
+            source = "precio_directo"
+            min_applied = False
+        else:
+            # Recargo con precedencia y guardia anti doble recargo
+            rule = await self._resolve_rule(product)
+            if product.cost_is_final_resale:
+                markup = Decimal("0")
+                source = "resale_final"
+            elif rule.markup_percent is not None:
+                markup = Decimal(str(rule.markup_percent))
+                source = rule.source
+            else:
+                markup = await self.svc.get_markup_percent()
+                source = "global_setting"
+
+            base_price = apply_markup(cost_total, markup)
+
+            # Comisiones (modo opcional) — por regla o configuración global
+            include_fees = rule.include_fees if rule.include_fees is not None else await self.svc.get_include_fees()
+            price = price_with_fees(base_price, fee_percent) if include_fees else base_price
+
+            # Suelo de precio: producto > regla > global
+            floor_candidates = [
+                int(product.min_price_cents or 0),
+                int(rule.min_price_cents or 0),
+                await self.svc.get_price_floor_cents(),
+            ]
+            floor = max(floor_candidates)
+            min_applied = False
+            if price < floor:
+                price = floor
+                min_applied = True
 
         fee_estimate = int((Decimal(price) * fee_percent / Decimal(100)).to_integral_value(rounding="ROUND_HALF_UP"))
         profit = price - cost_total - fee_estimate
@@ -178,7 +210,10 @@ class PricingService:
         )
         if min_applied:
             q.notes.append("precio_ajustado_al_suelo")
-        if profit < min_profit:
+        # El precio directo es la decisión explícita del dueño: no se
+        # bloquea por rentabilidad (el Catálogo ya lo marca con ⚠️ si queda
+        # por debajo del costo).
+        if override is None and profit < min_profit:
             raise BelowMinProfit(
                 f"Beneficio estimado ${profit / 100:.2f} por debajo del mínimo ${min_profit / 100:.2f} "
                 f"(producto {product.provider_product_id}, costo {cost_total}c, precio {price}c)"

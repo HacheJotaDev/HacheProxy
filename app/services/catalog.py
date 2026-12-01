@@ -414,15 +414,17 @@ class CatalogService:
         )
         return row
 
-    async def set_markup_override(self, product_db_id: int, percent: float | None, actor_id: int | None = None) -> Product | None:
+    async def set_price_override(self, product_db_id: int, cents: int | None, actor_id: int | None = None) -> Product | None:
+        """v1.6.4: fija el precio de venta por unidad directamente (None =
+        automático: costo + recargo vigente). Precio directo = exacto."""
         row = await self.session.get(Product, product_db_id)
         if row is None:
             return None
-        row.markup_override_percent = percent
+        row.price_override_cents = cents
         await self.session.flush()
         await audit.log(
-            self.session, "product.markup_override",
+            self.session, "product.price_override",
             actor_type="admin", actor_id=actor_id, entity_type="product", entity_id=row.id,
-            data={"markup_percent": str(percent)},
+            data={"price_cents": cents, "provider_product_id": row.provider_product_id},
         )
         return row

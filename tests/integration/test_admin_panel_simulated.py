@@ -101,39 +101,52 @@ async def test_admin_ajusta_precios_y_recargo_global(env, monkeypatch):
     await admin.send("no-es-un-numero")
     assert "no válido" in admin.text()
 
-    # Regla por categoría
+    # v1.6.4: las reglas por categoría desaparecieron del panel — el control
+    # de precio es recargo global + precio directo por producto (Catálogo).
     await admin.press("Volver al panel")
     await admin.press("Precios")
-    await admin.press("Regla por categoría")
-    await admin.send("residential:130")
-    assert "Regla de categoría aplicada" in admin.text()
+    assert not admin.has_button("Regla por categoría")
 
 
-async def test_admin_recargo_de_producto_regresion_bug101(env, monkeypatch):
-    """BUG-101: en 1.0.x este botón lanzaba NameError (state sin declarar)."""
+async def test_admin_precio_de_venta_directo_por_producto(env, monkeypatch):
+    """v1.6.4: el «recargo %» por producto (que NUNCA afectó a los precios:
+    el motor solo leía pricing_rules) se sustituye por el precio de venta
+    DIRECTO — mi costo visible y mi precio exacto."""
     await seed_catalog(env)
     admin = await make_client(env, monkeypatch, ADMIN_TG)
     await admin.start()
     await admin.send("/admin")
 
+    # Primer producto de la lista (Residencial Lite: $0.40/GB verificado)
+    async with env.sm() as session:
+        first = (await session.execute(select(Product).order_by(Product.id))).scalars().first()
+    assert first is not None and first.cost_cents is not None
+    cost, unit = first.cost_cents, first.unit
+
     await admin.press("Catálogo")
-    await admin.press("Recargo")  # botón «🧮 Recargo» del primer producto
-    assert "recargo %" in admin.text().lower()
-    await admin.send("125")
-    assert "Recargo del producto #" in admin.text()
+    # La lista muestra MI costo y MI precio de venta (auto = costo + recargo).
+    assert f"Costo ${cost / 100:.2f}/{unit}" in admin.text()
+    assert f"Venta ${(2 * cost) / 100:.2f}/{unit} (auto)" in admin.text()
+    await admin.press("Precio")
+    assert f"Tu costo: ${cost / 100:.2f}/{unit} (verificado)" in admin.text()
+    assert "Precio actual: automático (costo + recargo global)" in admin.text()
+    await admin.send("0.90")
+    assert "Precio de venta del producto #" in admin.text()
+    assert "(tu precio)" in admin.text()
 
     async with env.sm() as session:
-        product = (await session.execute(select(Product))).scalars().first()
-        assert str(product.markup_override_percent) == "125.00"
+        product = (await session.execute(select(Product).order_by(Product.id))).scalars().first()
+        assert product.price_override_cents == 90
 
-    # «quitar» hereda del global
+    # «quitar» vuelve al precio automático
     await admin.press("Volver al panel")
     await admin.press("Catálogo")
-    await admin.press("Recargo")
+    await admin.press("Precio")
+    assert "tu precio directo" in admin.text()
     await admin.send("quitar")
     async with env.sm() as session:
-        product = (await session.execute(select(Product))).scalars().first()
-        assert product.markup_override_percent is None
+        product = (await session.execute(select(Product).order_by(Product.id))).scalars().first()
+        assert product.price_override_cents is None
 
 
 async def test_admin_clientes_suspension_y_reactivacion_regresion_bug102(env, monkeypatch):
@@ -274,9 +287,9 @@ async def test_admin_navegacion_corta_entrada_pendiente(env, monkeypatch):
     await admin.start()
     await admin.send("/admin")
 
-    # Empieza una entrada de recargo…
+    # Empieza una entrada de precio…
     await admin.press("Catálogo")
-    await admin.press("Recargo")
+    await admin.press("Precio")
     # …pero navega sin completarla (cancelar vuelve al dashboard)
     await admin.press("Cancelar")
     assert "Dashboard" in admin.text()
@@ -291,7 +304,7 @@ async def test_admin_navegacion_corta_entrada_pendiente(env, monkeypatch):
     # Y el catálogo sigue intacto
     async with env.sm() as session:
         products = list((await session.execute(select(Product))).scalars())
-        assert all(p.markup_override_percent is None for p in products)
+        assert all(p.price_override_cents is None for p in products)
 
 
 async def test_admin_ve_pedidos_y_clientes_con_datos(env, monkeypatch):

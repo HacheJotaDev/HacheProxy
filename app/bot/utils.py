@@ -93,17 +93,26 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def fmt_product_card(p: Product, mock: bool = False) -> str:
+def fmt_product_card(p: Product, mock: bool = False, unit_price_cents: int | None = None) -> str:
+    """v1.6.4: la ficha muestra ya el precio por unidad (lo que cuesta cada
+    proxy por GB/IP), junto al mínimo y al máximo. El valor lo calcula el
+    motor EN CADA render con el recargo o el precio directo vigentes:
+    cambiar el precio en el panel se refleja al instante (rotativo)."""
     lines = [
         f"<b>📦 {esc(p.name or p.provider_product_id)}</b>",
         "",
         f"<i>{esc(p.description)}</i>" if p.description else "",
         f"· Unidad: {esc(p.unit)}",
-        f"· Cantidad mínima: {p.min_quantity} {esc(p.unit)}",
     ]
+    if unit_price_cents is not None:
+        lines.append(f"· Precio: <b>{fmt_usd(unit_price_cents)}/{esc(p.unit)}</b>")
+    lines.append(f"· Cantidad mínima: {p.min_quantity} {esc(p.unit)}")
     if p.max_quantity:
         lines.append(f"· Cantidad máxima: {p.max_quantity} {esc(p.unit)}")
-    lines.append("· El precio final se calcula en el momento de la cotización.")
+    if unit_price_cents is None:
+        lines.append("· El precio final se calcula en el momento de la cotización.")
+    else:
+        lines.append("· El total exacto se confirma al cotizar.")
     if mock:
         lines.append("\n⚠️ <i>Producto de catálogo simulado (modo demostración).</i>")
     return "\n".join(x for x in lines if x)

@@ -2,6 +2,42 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.6.4] — 2026-12-01
+
+Precio de venta DIRECTO por producto (mi costo + mi precio) y panel más simple.
+
+**Mi costo y mi precio (lo pedido):**
+- El Catálogo del panel muestra ahora, por producto: MI costo (lo que me
+  cuesta, verificado contra el proveedor) y MI precio de venta — el directo
+  del dueño o el automático del recargo vigente, SIEMPRE recalculado en el
+  render (rotativo). Si vendes por debajo del costo: marca ⚠️.
+- «💰 Precio» por producto: el dueño fija su precio de venta en USD por
+  unidad (ej. 0.90) sin porcentajes mentales. «quitar» vuelve al
+  automático (costo + recargo global).
+- El precio directo es EXACTO: ni recargo, ni comisiones, ni suelo, ni
+  umbral de beneficio lo mueven — lo que fija el dueño es lo que paga el
+  cliente por unidad (cantidad × precio).
+- La ficha del producto del CLIENTE muestra ya el precio por unidad
+  ($X.XX/GB) junto al mínimo y al máximo, calculado EN CADA render: cambiar
+  el precio en el panel se refleja al instante (rotativo, no estático).
+
+**Funciones innecesarias eliminadas:**
+- «Recargo %» por producto: código muerto — markup_override_percent NUNCA
+  afectó a los precios (el motor solo leía pricing_rules). Sustituido por
+  el precio directo (DROP de la columna, migración 0003).
+- «Regla por categoría» fuera del panel: el control de precio queda en UN
+  recargo global + precio directo por producto (el motor sigue honrando
+  reglas existentes por compatibilidad).
+- El precio público del proveedor sale de la lista del Catálogo (vive en
+  el Informe de costos); fuera la línea de idempotencia de pedidos.
+
+**Migración:** 0003 — products.price_override_cents (INTEGER NULL) y DROP
+de products.markup_override_percent.
+
+**Pruebas:** 242 passed + 1 skipped (238 + 4 nuevas: ficha con precio
+rotativo, precio exacto en cotización, venta bajo costo marcada ⚠️, panel
+sin funciones muertas).
+
 ## [1.6.3] — 2026-12-01
 
 Estilo «caja» (el diseño pedido, mejorado) y panel de administración a un

@@ -136,8 +136,13 @@ async def product_card(call: CallbackQuery, callback_data: ProdCB, bundle):
         return
     has_options = product.shape == "per_ip"
     mock = bundle.settings.hproxy_api_mode == "mock"
+    # v1.6.4: precio por unidad calculado EN EL MOMENTO (rotativo): refleja
+    # al instante el recargo global o el precio directo del panel.
+    unit_price = await bundle.pricing.unit_price_cents(product)
     await safe_edit(
-        call.message, fmt_product_card(product, mock=mock), product_card_keyboard(product, has_options)
+        call.message,
+        fmt_product_card(product, mock=mock, unit_price_cents=unit_price),
+        product_card_keyboard(product, has_options),
     )
     await call.answer()
 

@@ -71,24 +71,35 @@ async def _render_catalog(call: CallbackQuery, bundle, page: int = 0, show_retir
         state_badge = {"active": "", "parked": " · APARCADO", "retired": " · RETIRADO"}.get(
             p.state or "active", f" · {p.state}"
         )
+        # v1.6.4: MI costo (lo que me cuesta) y MI precio de venta — el
+        # directo del dueño o el automático del recargo vigente, SIEMPRE
+        # recalculado en el render (rotativo). El precio público del
+        # proveedor vive en el Informe de costos.
+        sell = await bundle.pricing.unit_price_cents(p)
         if p.cost_cents is None:
-            cost_label = "Precio pendiente de verificar"
+            cost_label = "Costo pendiente de verificar"
         else:
-            cost_label = f"costo {fmt_usd(p.cost_cents)}/{esc(p.unit)}"
-        list_label = f" · público {fmt_usd(p.list_cents)}/{esc(p.unit)}" if p.list_cents else ""
+            cost_label = f"Costo {fmt_usd(p.cost_cents)}/{esc(p.unit)}"
+        if sell is None:
+            sell_label = "Venta — (sin precio)"
+        else:
+            origin = "tu precio" if p.price_override_cents is not None else "auto"
+            warn = " ⚠️ por debajo del costo" if p.cost_cents and sell < p.cost_cents else ""
+            sell_label = f"Venta {fmt_usd(sell)}/{esc(p.unit)} ({origin}){warn}"
         avail = "" if p.available else " · sin disponibilidad en proveedor"
         lines.append(
             f"{mark} <b>#{p.id}</b> {esc(p.name or p.provider_product_id)}\n"
-            f"    {esc(p.category)} · {cost_label}{list_label}{avail}{state_badge}"
+            f"    · {cost_label} · {sell_label}{avail}{state_badge}"
         )
         rows.append([
             btn("⏸ Deshabilitar" if p.enabled else "▶ Habilitar",
                 AdminCB(section="catalog", action="toggle", arg=str(p.id)).pack()),
-            btn("🧮 Recargo", AdminCB(section="catalog", action="markup", arg=str(p.id)).pack()),
+            btn("💰 Precio", AdminCB(section="catalog", action="price", arg=str(p.id)).pack()),
         ])
     if not products:
         lines.append("· Sin productos que mostrar.")
-    lines.append("\n<i>El recargo se aplica sobre el costo verificado; «quitar» hereda del global.</i>")
+    lines.append("\n<i>«💰 Precio» fija tu precio de venta directo por unidad "
+    "(exacto); «quitar» vuelve al automático (costo + recargo global).</i>")
     nav = []
     if total_pages > 1:
         # La vista de retirados usa su propia acción (CallbackData de aiogram
@@ -192,13 +203,34 @@ async def catalog_section(call: CallbackQuery, callback_data: AdminCB, bundle, s
         await call.answer("Actualizado")
         await _render_catalog(call, bundle, page=0)
         return
-    if action == "markup":
+    if action == "price":
+        # v1.6.4: precio de venta DIRECTO — mi costo y mi precio, sin
+        # porcentajes mentales.
         pid = int(arg)
-        await state.update_data(intent=f"product_markup:{pid}")
+        product = await bundle.catalog.get(pid)
+        if product is None:
+            await call.answer("No encontrado", show_alert=True)
+            return
+        if product.cost_cents is None:
+            cost_line = "Tu costo: pendiente de verificar"
+        else:
+            cost_line = f"Tu costo: {fmt_usd(product.cost_cents)}/{esc(product.unit)} (verificado)"
+        if product.price_override_cents is not None:
+            current_line = (
+                f"Precio actual: {fmt_usd(product.price_override_cents)}/{esc(product.unit)} "
+                "(tu precio directo)"
+            )
+        else:
+            current_line = "Precio actual: automático (costo + recargo global)"
+        await state.update_data(intent=f"product_price:{pid}")
         await state.set_state(AdminStates.waiting_value)
         await safe_edit(
             call.message,
-            f"Envía el recargo % para el producto #{pid} (o «quitar» para heredar):",
+            f"<b>💰 Precio de venta — {esc(product.name or product.provider_product_id)}</b>\n\n"
+            f"· {cost_line}\n"
+            f"· {current_line}\n\n"
+            f"Envía tu precio de venta en USD por {esc(product.unit)} "
+            "(ej. <code>0.90</code>) o «quitar» para volver al automático:",
             reply_markup=_cancel_kb(),
         )
         await call.answer()

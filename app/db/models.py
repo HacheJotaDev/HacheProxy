@@ -127,7 +127,11 @@ class Product(Base):
     available: Mapped[bool] = mapped_column(Boolean, default=True, server_default=sa_true())
     # Un producto solo se vende si el admin lo habilita explícitamente.
     enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
-    markup_override_percent: Mapped[Decimal | None] = mapped_column(Numeric(7, 2))
+    # v1.6.4: precio de venta por unidad fijado DIRECTAMENTE por el dueño
+    # (Catálogo → 💰 Precio). NULL = precio automático (costo + recargo
+    # vigente). El precio directo es EXACTO: lo que el dueño fija es lo que
+    # el cliente paga por unidad.
+    price_override_cents: Mapped[int | None] = mapped_column(Integer)
     min_price_cents: Mapped[int | None] = mapped_column(Integer)
     meta: Mapped[dict] = mapped_column(JSONType(), default=dict)
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

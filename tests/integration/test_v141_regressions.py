@@ -397,7 +397,7 @@ async def test_producto_irrecuperable_permanece_pendiente_con_causa(env, monkeyp
     await admin.start()
     await admin.send("/admin")
     await admin.press("Catálogo")
-    assert "Precio pendiente de verificar" in admin.text()
+    assert "Costo pendiente de verificar" in admin.text()
     await admin.press("Informe de costos")
     # El informe se parte en varios mensajes (límite de Telegram): se busca
     # en todas las pantallas enviadas.
