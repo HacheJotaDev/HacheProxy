@@ -211,7 +211,7 @@ async def test_informe_de_costos_en_el_panel(env, monkeypatch):
     admin = await make_client(env, monkeypatch, ADMIN_TG)
     await admin.start()
     await admin.send("/admin")
-    await admin.press("Catálogo")
+    await admin.press("Productos y precios")
     await admin.press("Informe de costos")
     text = admin.text()
     assert "Informe de costos comerciales" in text
@@ -232,7 +232,7 @@ async def test_catalogo_admin_muestra_precio_pendiente(env, monkeypatch):
     admin = await make_client(env, monkeypatch, ADMIN_TG)
     await admin.start()
     await admin.send("/admin")
-    await admin.press("Catálogo")
+    await admin.press("Productos y precios")
     assert "Costo pendiente de verificar" in admin.text()
     assert "$0.00" not in admin.text()
     # Verificar desde el panel: el coste real sustituye al pendiente.
@@ -314,7 +314,7 @@ async def test_paginacion_de_catalogo_con_total(env, monkeypatch):
     admin = await make_client(env, monkeypatch, ADMIN_TG)
     await admin.start()
     await admin.send("/admin")
-    await admin.press("Catálogo")
+    await admin.press("Productos y precios")
     assert "10 productos (página 1/2)" in admin.text()   # retirado oculto
     await admin.press("Siguiente ›")
     assert "(página 2/2)" in admin.text()
@@ -433,23 +433,42 @@ async def test_sin_monedas_la_compra_llega_a_la_factura(env, monkeypatch):
     env.np.merchant_coins_mode = "dict"
 
 
-async def test_vista_de_monedas_en_mantenimiento(env, monkeypatch):
-    """Mantenimiento → Monedas: las tres fuentes oficiales contrastadas."""
-    await seed_catalog(env)
-    env.np.merchant_coins_mode = "empty"   # vacío real: instrucción Coin settings
-    admin = await make_client(env, monkeypatch, ADMIN_TG)
-    await admin.start()
-    await admin.send("/admin")
-    await admin.press("Mantenimiento")
-    await admin.press("Monedas")
-    text = admin.text()
-    assert "Monedas de pago (diagnóstico de solo lectura)" in text
-    assert "GET /merchant/coins" in text
-    assert "Monedas generales (GET /currencies, público)" in text
-    assert "0 monedas habilitadas" in text
-    assert "Coin settings" in text
-    assert "Solo consultas GET autenticadas" in text
-    env.np.merchant_coins_mode = "dict"
+async def test_monedas_vacias_via_script(monkeypatch, capsys):
+    """v1.6.5: el diagnóstico de monedas salió del panel y vive en
+    scripts/costs_report.py --coins: un vacío REAL (0 monedas) sigue
+    distinguiéndose con la instrucción concreta (Coin settings)."""
+    import importlib.util
+    from types import SimpleNamespace
+
+    from app import config as config_mod
+    from app.integrations import nowpayments as np_pkg
+    from app.integrations.nowpayments import MockNowPaymentsClient
+
+    spec = importlib.util.spec_from_file_location(
+        "costs_report_script_v140", "/home/z/my-project/HacheProxy/scripts/costs_report.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    fake_settings = SimpleNamespace(
+        hproxy_api_key="hpx_no_se_imprime",
+        hproxy_api_base_url="https://hproxy.com/api/v1",
+        nowpayments_api_key="np_no_se_imprime",
+        nowpayments_base_url="https://api.nowpayments.io/v1",
+        nowpayments_sandbox=False,
+    )
+    mock = MockNowPaymentsClient()
+    mock.merchant_coins_mode = "empty"   # vacío real: instrucción Coin settings
+    monkeypatch.setattr(config_mod, "get_settings", lambda: fake_settings)
+    monkeypatch.setattr(np_pkg, "NowPaymentsClient", lambda _k, _u, **_kw: mock)
+
+    rc = await mod.coins_report(as_json=False)
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "Monedas del comercio (GET /merchant/coins): ok · 0" in out
+    assert "tu comercio no tiene monedas" in out
+    assert "Coin settings" in out
+    assert "np_no_se_imprime" not in out
 
 
 # ============================================================ BUG-05: mínimos/precisión

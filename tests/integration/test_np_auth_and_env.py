@@ -189,10 +189,10 @@ async def test_boton_admin_probar_credenciales_solo_lectura(env, monkeypatch):
     admin = await make_client(env, monkeypatch, 999)
     await admin.start()
     await admin.send("/admin")
-    await admin.press("Mantenimiento")
 
     # Caso sano: autenticación correcta, entorno y modo visibles
-    await admin.press("Probar credenciales")
+    # (v1.6.5: «Credenciales» vive directo en el dashboard)
+    await admin.press("Credenciales")
     assert "Prueba de credenciales (solo lectura)" in admin.text()
     assert "✅ autenticación correcta" in admin.text()
     assert "sandbox" in admin.text()

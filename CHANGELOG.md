@@ -2,6 +2,38 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.6.5] — 2026-12-01
+
+Panel limpio y fácil de usar (lo pedido): fuera lo innecesario, una sola
+sección de productos y precios.
+
+**Fuera del panel (innecesario):**
+- «📤 Exportar»: los CSV no caben en el menú diario (los informes viven en
+  el bot y el script de costos).
+- «🔧 Mantenimiento» como sección: lo esencial quedó directo en el
+  dashboard — «🔁 Aprovisionamiento» (gate LIVE_ORDERS con pre-vuelo de
+  solo lectura) y «🔐 Credenciales» (prueba en vivo de NOWPayments y
+  HProxy). Balance manual y umbral de saldo salen del panel (los ajusta
+  el sincronizador o el .env).
+- «📝 Auditoría»: el visor salió, pero el REGISTRO se sigue escribiendo
+  en cada acción (siempre auditable en la base de datos).
+- «💱 Monedas»: el diagnóstico vive en `scripts/costs_report.py --coins`.
+
+**«Catálogo» y «Precios» eran lo mismo a ojos del dueño — ahora UNA
+sección: «🛒 Productos y precios»:**
+- La lista de productos (mi costo + mi precio de venta) y el ajuste del
+  precio automático (recargo global, comisiones, beneficio mínimo, suelo)
+  conviven en la misma pantalla («🧮 Precio automático»).
+- El dashboard vuelve a mostrar el modo del proveedor (SIMULADO/catálogo
+  DEMO vs comercial) — antes escondido en Mantenimiento.
+
+**Panel final:** Dashboard · Alertas · Productos y precios · Clientes +
+Aprovisionamiento y Credenciales directos. Nada más.
+
+**Pruebas:** 242 passed + 1 skipped (mismo total: export/monedas/auditoría
+de panel pasan a CLI/servicio; el diagnóstico de monedas se prueba vía
+script y servicio).
+
 ## [1.6.4] — 2026-12-01
 
 Precio de venta DIRECTO por producto (mi costo + mi precio) y panel más simple.

@@ -41,16 +41,21 @@ async def test_admin_abre_directo_el_dashboard(env, monkeypatch):
     assert "Ingresos" in admin.text()
     assert "Pendiente" in admin.text()
 
-    # TODAS las secciones a un clic desde el dashboard.
-    for seccion in ("Alertas", "Precios", "Catálogo", "Clientes",
-                    "Mantenimiento", "Exportar", "Auditoría"):
+    # v1.6.5: panel limpio — tres secciones a un clic.
+    for seccion in ("Alertas", "Productos y precios", "Clientes"):
         assert admin.has_button(seccion), seccion
+    # Lo innecesario desapareció; lo esencial vive directo en el dashboard.
+    for fuera in ("🧮 Precios", "🗂 Catálogo", "Mantenimiento", "Exportar", "Auditoría"):
+        assert not admin.has_button(fuera), fuera
+    assert admin.has_button("Aprovisionamiento")
+    assert admin.has_button("Credenciales")
 
     # Y el panel sigue siendo exclusivo de admins.
     client = await make_client(env, monkeypatch, 111)
     await client.start()
     assert not client.has_button("Alertas")
     assert not client.has_button("Mantenimiento")
+    assert not client.has_button("Aprovisionamiento")
 
 
 async def test_alertas_lleva_el_numero_de_pendientes(env, monkeypatch):
@@ -119,18 +124,18 @@ async def test_bienvenida_personal_con_estilo_caja(env, monkeypatch):
     assert "⭐️ Contacto: @contacto_demo" in client2.text()
 
 
-async def test_mantenimiento_sin_sincronizar_duplicado(env, monkeypatch):
-    """v1.6.3: la sincronización del catálogo vive SOLO en Catálogo (antes
-    estaba también en Mantenimiento, duplicada)."""
+async def test_sincronizar_y_modo_en_sitio_unico(env, monkeypatch):
+    """v1.6.5: Mantenimiento salió del panel; la sincronización vive SOLO en
+    «Productos y precios» y el modo del proveedor (SIMULADO/comercial) se
+    ve en el dashboard."""
     await seed_catalog(env)
     admin = await make_client(env, monkeypatch, 999)
     await admin.start()
     await admin.press("Panel de administración")
-    await admin.press("Mantenimiento")
-    assert "Mantenimiento" in admin.text()
-    assert "LIVE_ORDERS" in admin.text()
-    assert not admin.has_button("Sincronizar")
+    assert "Dashboard" in admin.text()
+    assert "SIMULADO" in admin.text()
+    assert not admin.has_button("Mantenimiento")
 
-    await admin.press("‹ Panel")
-    await admin.press("Catálogo")
+    await admin.press("Productos y precios")
     assert admin.has_button("Sincronizar")
+    assert admin.has_button("Precio automático")

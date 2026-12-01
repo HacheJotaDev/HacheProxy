@@ -185,30 +185,29 @@ async def test_diagnostico_distingue_cinco_causas(env):
     env.np.fail_currencies = False
 
 
-async def test_vista_de_monedas_no_informa_cero_ante_error_de_lectura(env, monkeypatch):
-    """El panel NUNCA dice «0 monedas habilitadas» si hubo error de lectura."""
+async def test_diagnostico_de_monedas_no_informa_cero_ante_error(env, monkeypatch):
+    """v1.6.5: el diagnóstico salió del panel (vive en
+    scripts/costs_report.py --coins): el SERVICIO nunca concluye «0 monedas»
+    si la respuesta no se pudo interpretar (regresión del caso real
+    selectedCurrencies)."""
     await seed_catalog(env)
     env.np.merchant_coins_mode = "unknown"
-    admin = await make_client(env, monkeypatch, 999)
-    await admin.start()
-    await admin.send("/admin")
-    await admin.press("Mantenimiento")
-    await admin.press("Monedas")
-    text = admin.text()
-    assert "ILEGIBLES" in text
-    assert "no se pudo interpretar" in text
-    assert "No se informa «0 monedas»" in text
-    assert "0 monedas habilitadas" not in text
-    # La conclusión guía sin culpar a la configuración del comercio.
-    assert "formato desconocido" in text
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        diag = await bundle.payments.diagnose_coins()
+    assert diag["merchant"]["status"] == "parse_error"
+    assert diag["conclusion"] == "merchant_coins_parse_error"
+    # Ante error de lectura NO hay recuento (None): jamás se informa «0».
+    assert diag["merchant"]["count"] is None
 
     # Con la respuesta REAL del comercio: las 9 monedas, legibles.
     env.np.merchant_coins_mode = "selected"
-    await admin.press("Repetir diagnóstico")
-    text = admin.text()
-    assert "Monedas del comercio (GET /merchant/coins): 9" in text
-    assert "trvl, usdcarc20, chiparb" in text
-    assert "selectedCurrencies" in text
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        diag = await bundle.payments.diagnose_coins()
+    assert diag["conclusion"] == "ok"
+    assert diag["merchant"]["count"] == 9
+    assert "trvl" in diag["merchant"]["sample"]
     env.np.merchant_coins_mode = "dict"
 
 
@@ -216,7 +215,8 @@ async def test_error_de_lectura_de_monedas_no_bloquea_la_compra(env, monkeypatch
     """v1.6.0: una respuesta ilegible de /merchant/coins ya NO puede dejar la
     compra en callejón: la factura alojada se genera sin depender de ninguna
     lista de monedas (la moneda se elige en la página de NOWPayments). El
-    diagnóstico de monedas sigue disponible en Mantenimiento → Monedas."""
+    diagnóstico de monedas sigue disponible en scripts/costs_report.py
+    --coins."""
     await seed_catalog(env)
     env.settings.public_base_url = ""
     env.np.merchant_coins_mode = "unknown"
@@ -396,7 +396,7 @@ async def test_producto_irrecuperable_permanece_pendiente_con_causa(env, monkeyp
     admin = await make_client(env, monkeypatch, 999)
     await admin.start()
     await admin.send("/admin")
-    await admin.press("Catálogo")
+    await admin.press("Productos y precios")
     assert "Costo pendiente de verificar" in admin.text()
     await admin.press("Informe de costos")
     # El informe se parte en varios mensajes (límite de Telegram): se busca
@@ -417,7 +417,7 @@ async def test_informe_de_costos_completo_funciona(env, monkeypatch):
     admin = await make_client(env, monkeypatch, 999)
     await admin.start()
     await admin.send("/admin")
-    await admin.press("Catálogo")
+    await admin.press("Productos y precios")
     informe_desde = len(admin.screens)
     await admin.press("Informe de costos")
     # El informe se parte en varios mensajes (límite de Telegram): se busca

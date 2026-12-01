@@ -76,7 +76,7 @@ async def test_precio_directo_es_exacto_en_la_cotizacion(env, monkeypatch):
     admin = await make_client(env, monkeypatch, ADMIN_TG)
     await admin.start()
     await admin.send("/admin")
-    await admin.press("Catálogo")
+    await admin.press("Productos y precios")
     await admin.press("Precio")  # primer producto de la página: Residencial Lite
     await admin.send("0.90")
 
@@ -97,13 +97,13 @@ async def test_precio_por_debajo_del_costo_se_marca_y_sigue_siendo_exacto(env, m
     admin = await make_client(env, monkeypatch, ADMIN_TG)
     await admin.start()
     await admin.send("/admin")
-    await admin.press("Catálogo")
+    await admin.press("Productos y precios")
     await admin.press("Precio")
     await admin.send("0.10")
 
     # El Catálogo marca la venta por debajo del costo.
     await admin.press("Volver al panel")
-    await admin.press("Catálogo")
+    await admin.press("Productos y precios")
     assert "⚠️ por debajo del costo" in admin.text()
 
     # Y el cliente paga exactamente $0.10/GB.
@@ -124,12 +124,12 @@ async def test_panel_sin_funciones_muertas(env, monkeypatch):
     await admin.start()
     await admin.send("/admin")
 
-    await admin.press("Precios")
+    await admin.press("Productos y precios")
+    await admin.press("Precio automático")
     assert not admin.has_button("Regla por categoría")
     assert "Reglas adicionales" not in admin.text()
 
-    await admin.press("‹ Panel")
-    await admin.press("Catálogo")
+    await admin.press("‹ Productos")
     assert not admin.has_button("Recargo")
     assert admin.has_button("Precio")
     # La lista muestra mi costo y mi venta, no el precio público ajeno.

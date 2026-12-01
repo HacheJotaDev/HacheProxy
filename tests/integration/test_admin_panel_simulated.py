@@ -33,43 +33,37 @@ async def test_panel_principal_y_todas_las_secciones(env, monkeypatch):
     assert "Ingresos" in admin.text()
     assert "Saldo proveedor" in admin.text()
 
-    # Precios: vista y alternancia de comisiones (todas las secciones a un clic)
-    await admin.press("Precios")
-    assert "Recargo global" in admin.text()
-    await admin.press("Incluir comisiones")
-    assert "Recargo global" in admin.text()
-
-    # Catálogo: vista + alternar un producto
-    await admin.press("Panel")
-    await admin.press("Catálogo")
-    assert "Catálogo" in admin.text()
+    # v1.6.5: «Catálogo» y «Precios» son UNA sección — productos (con su
+    # costo y su precio) y el ajuste del precio automático conviven.
+    await admin.press("Productos y precios")
+    assert "Productos y precios" in admin.text()
     await admin.press("Deshabilitar")
     assert "❌" in admin.text()
     await admin.press("Habilitar")
     assert "✅" in admin.text()
+    await admin.press("Precio automático")
+    assert "Recargo global" in admin.text()
+    await admin.press("Incluir comisiones")
+    assert "Recargo global" in admin.text()
 
-    # Mantenimiento: vista completa
-    await admin.press("Panel")
-    await admin.press("Mantenimiento")
-    assert "Mantenimiento" in admin.text()
-    assert "LIVE_ORDERS" in admin.text()
+    # v1.6.5: Exportar, Mantenimiento y Auditoría desaparecieron del panel;
+    # los controles de sistema viven directos en el dashboard.
+    await admin.press("‹ Productos")
+    await admin.press("‹ Panel")
+    assert not admin.has_button("Mantenimiento")
+    assert not admin.has_button("Exportar")
+    assert not admin.has_button("Auditoría")
+    assert not admin.has_button("🧮 Precios")
+    assert admin.has_button("Aprovisionamiento")
+    assert admin.has_button("Credenciales")
 
-    # Exportar: las 4 exportaciones envían documentos
-    await admin.press("Panel")
-    await admin.press("Exportar")
-    assert "Exportar" in admin.text()
-    await admin.press("Pedidos 7")
-    await admin.press("Pedidos 30")
-    await admin.press("Libro contable")
-    await admin.press("Pagos 30")
-    assert admin.session.names().count("SendDocument") == 4
+    # El REGISTRO de auditoría se sigue escribiendo (solo salió el visor).
+    from app.services import audit as audit_service
 
-    # Auditoría: entradas registradas de las acciones anteriores
-    await admin.press("Panel")
-    await admin.press("Auditoría")
-    assert "Auditoría" in admin.text()
-    assert "product.enabled" in admin.text()
-    await admin.press("Panel")
+    async with env.sm() as session:
+        entries = await audit_service.tail(session, limit=50)
+        actions = {e.action for e in entries}
+        assert "product.enabled" in actions
 
     # Salida al menú de cliente
     await admin.press("Volver al menú del cliente")
@@ -82,7 +76,8 @@ async def test_admin_ajusta_precios_y_recargo_global(env, monkeypatch):
     await admin.start()
     await admin.send("/admin")
 
-    await admin.press("Precios")
+    await admin.press("Productos y precios")
+    await admin.press("Precio automático")
     await admin.press("Recargo global")
     assert "recargo global" in admin.text().lower()
     await admin.send("150")
@@ -96,7 +91,8 @@ async def test_admin_ajusta_precios_y_recargo_global(env, monkeypatch):
 
     # Valor inválido: aviso claro, sin romper el panel
     await admin.press("Volver al panel")
-    await admin.press("Precios")
+    await admin.press("Productos y precios")
+    await admin.press("Precio automático")
     await admin.press("Comisión")
     await admin.send("no-es-un-numero")
     assert "no válido" in admin.text()
@@ -104,7 +100,8 @@ async def test_admin_ajusta_precios_y_recargo_global(env, monkeypatch):
     # v1.6.4: las reglas por categoría desaparecieron del panel — el control
     # de precio es recargo global + precio directo por producto (Catálogo).
     await admin.press("Volver al panel")
-    await admin.press("Precios")
+    await admin.press("Productos y precios")
+    await admin.press("Precio automático")
     assert not admin.has_button("Regla por categoría")
 
 
@@ -123,7 +120,7 @@ async def test_admin_precio_de_venta_directo_por_producto(env, monkeypatch):
     assert first is not None and first.cost_cents is not None
     cost, unit = first.cost_cents, first.unit
 
-    await admin.press("Catálogo")
+    await admin.press("Productos y precios")
     # La lista muestra MI costo y MI precio de venta (auto = costo + recargo).
     assert f"Costo ${cost / 100:.2f}/{unit}" in admin.text()
     assert f"Venta ${(2 * cost) / 100:.2f}/{unit} (auto)" in admin.text()
@@ -140,7 +137,7 @@ async def test_admin_precio_de_venta_directo_por_producto(env, monkeypatch):
 
     # «quitar» vuelve al precio automático
     await admin.press("Volver al panel")
-    await admin.press("Catálogo")
+    await admin.press("Productos y precios")
     await admin.press("Precio")
     assert "tu precio directo" in admin.text()
     await admin.send("quitar")
@@ -245,13 +242,15 @@ async def test_admin_incidencias_pedidos_tickets_y_abuso(env, monkeypatch):
     assert "Reporte #1 cerrado" in admin.text()
 
 
-async def test_admin_mantenimiento_y_entradas_de_datos(env, monkeypatch):
+async def test_admin_gate_directo_en_el_panel(env, monkeypatch):
+    """v1.6.5: el interruptor de aprovisionamiento real vive DIRECTO en el
+    dashboard (Mantenimiento salió del panel; el balance/umbral manuales,
+    también: los ajusta el sincronizador o el .env)."""
     await seed_catalog(env)
     admin = await make_client(env, monkeypatch, ADMIN_TG)
     await admin.start()
     await admin.send("/admin")
 
-    await admin.press("Mantenimiento")
     live_before = "ON" in admin.text()
     await admin.press("Aprovisionamiento")
     assert admin.answers_with("Aprovisionamiento real: " + ("OFF" if live_before else "ON"))
@@ -266,19 +265,6 @@ async def test_admin_mantenimiento_y_entradas_de_datos(env, monkeypatch):
     await admin.press("Aprovisionamiento")
     assert admin.answers_with("Aprovisionamiento real: " + ("OFF" if live_before else "ON"))
 
-    # Entrada de balance manual con cancelación disponible
-    await admin.press("Balance manual")
-    assert "balance manual" in admin.text().lower()
-    assert admin.has_button("Cancelar")
-    await admin.send("50.00")
-    assert "Balance manual del proveedor" in admin.text()
-
-    await admin.press("Volver al panel")
-    await admin.press("Mantenimiento")
-    await admin.press("Umbral saldo")
-    await admin.send("10.00")
-    assert "Umbral de alerta" in admin.text()
-
 
 async def test_admin_navegacion_corta_entrada_pendiente(env, monkeypatch):
     """Un admin a mitad de una entrada que navega: el flujo queda limpio."""
@@ -288,7 +274,7 @@ async def test_admin_navegacion_corta_entrada_pendiente(env, monkeypatch):
     await admin.send("/admin")
 
     # Empieza una entrada de precio…
-    await admin.press("Catálogo")
+    await admin.press("Productos y precios")
     await admin.press("Precio")
     # …pero navega sin completarla (cancelar vuelve al dashboard)
     await admin.press("Cancelar")

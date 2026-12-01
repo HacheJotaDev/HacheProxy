@@ -60,11 +60,11 @@ Modelo de dinero (verificado en la documentación de HProxy):
 
 Nada más: sin manual, sin botones duplicados, sin pantallas intermedias innecesarias y sin información técnica. La factura de pago reproduce la interfaz de facturas alojadas de NOWPayments (Producto · Cantidad · Importe + «El pago será verificado antes de procesar tu pedido.») con la distribución de botones: 💳 Pagar ahora / 🔄 Ya pagué | 🔁 Cambiar plan / ❌ Cancelar pago / 📞 Soporte / « Volver al menú. **v1.6.0**: la factura alojada con enlace individual (POST /v1/invoice, `pay_currency` e `ipn_callback_url` opcionales según la API oficial) es el ÚNICO formato de pago: sin selector de criptomonedas dentro de Telegram (la moneda se elige en la página de NOWPayments), sin direcciones de wallet ni instrucciones de transferencia, con o sin `PUBLIC_BASE_URL`. Sin dominio público no hay IPN: el pago se descubre por consulta (`GET /v1/payment/?invoiceId=…`, parámetro oficial) al pulsar «Ya pagué» y en la conciliación periódica; con dominio público el IPN firmado sigue completando pedidos al instante. Las condiciones de uso se consultan al aceptar la cotización (y desde Soporte, junto al canal de abuso y reclamaciones); el soporte es contacto directo por Telegram (`SUPPORT_USERNAME`) sin flujo interno de tickets (los tickets históricos se conservan en la base de datos y siguen visibles en el panel).
 
-**Administración**: exclusiva de administradores (`ADMIN_IDS`): Dashboard · Incidencias (tickets históricos y reportes de abuso) · Precios · Catálogo · Clientes · Mantenimiento · Exportar · Auditoría.
+**Administración**: exclusiva de administradores (`ADMIN_IDS`): Dashboard · Alertas (incidencias y pedidos en revisión) · Productos y precios · Clientes · controles de sistema (aprovisionamiento real y credenciales) directos en el dashboard (v1.6.5: sin Mantenimiento, Exportar ni Auditoría).
 
 Cada pantalla tiene salida («‹ Volver» / «« Volver al menú»), todo flujo con pasos se puede cancelar, `/cancel` corta cualquier operación y el menú comercial muestra exclusivamente información verificada contra el proveedor (v1.3.0: sin datos simulados).
 
-**Administrador** (`/admin`, solo `ADMIN_IDS`): 📊 Dashboard (ingresos hoy/7d/30d, bruto/neto, costos, comisiones) · 🚨 Incidencias (pedidos en revisión, tickets con Responder/Cerrar, reportes de abuso) · 🧮 Precios y recargos · 🗂 Catálogo (habilitar/recargo por producto) · 👥 Clientes (suspender con motivo / reactivar) · 🔧 Mantenimiento (LIVE_ORDERS con pre-vuelo de solo lectura, balance comercial verificado contra el proveedor, sincronización, prueba de credenciales con sondeo de ambos entornos de NOWPayments y GET /me de HProxy) · 📤 Exportar CSV · 📝 Auditoría
+**Administrador** (`/admin`, solo `ADMIN_IDS`): 📊 Dashboard (ingresos hoy/7d/30d, bruto/neto, estado del proveedor y pendientes) · 🚨 Alertas (pedidos en revisión, tickets con Responder/Cerrar, reportes de abuso, pagos obsoletos) · 🛒 Productos y precios (mi costo verificado y mi precio de venta por producto — directo o automático —, precio automático con recargo global, informe y verificación de costos, sincronización, retirados) · 👥 Clientes (suspender con motivo / reactivar) · 🔁 Aprovisionamiento real (LIVE_ORDERS con pre-vuelo de solo lectura) · 🔐 Credenciales (sondeo de ambos entornos de NOWPayments y GET /me de HProxy). v1.6.5: sin Mantenimiento, Exportar ni Auditoría (el registro de auditoría SE sigue escribiendo; el diagnóstico de monedas vive en `scripts/costs_report.py --coins`).
 
 ---
 
@@ -133,7 +133,7 @@ docker compose run --rm app python scripts/costs_report.py --coins
 #    → monedas del comercio NOWPayments + monedas generales + conclusión.
 #    (si tu comercio tiene 0 monedas: habilítalas en el panel de NOWPayments,
 #     Account → Coin settings — el bot nunca cambia ese ajuste)
-# También desde el bot: Catálogo → «Informe de costos» y Mantenimiento → «Monedas».
+# También desde el bot: Productos y precios → «Informe de costos».
 ```
 
 ## Activación a producción (cuando decidas abrir)
@@ -145,8 +145,8 @@ docker compose run --rm app python scripts/costs_report.py --coins
 2. Arranque verificado (automático): el saldo del proveedor se re-verifica y el
    catálogo se sincroniza contra el proveedor real; lo que el proveedor no
    respalda queda fuera de venta. Los productos nuevos llegan deshabilitados:
-   habilítalos en `/admin → Catálogo`.
-3. Gate comercial: `/admin → Mantenimiento → Aprovisionamiento` (pre-vuelo de
+   habilítalos en `/admin → Productos y precios`.
+3. Gate comercial: `/admin → Aprovisionamiento` directo en el dashboard (pre-vuelo de
    solo lectura con tus credenciales). Solo al activarlo empiezan a aceptarse
    pagos; hasta entonces el checkout se corta antes de crear cualquier pedido.
 4. Saldo de revendedor en HProxy: recárgalo desde el panel del proveedor; sin

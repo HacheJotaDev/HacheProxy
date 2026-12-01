@@ -190,8 +190,8 @@ async def test_toggle_live_prevuelo_en_produccion_bloquea_sin_credenciales(env, 
     admin = await make_client(env, monkeypatch, 999)
     await admin.start()
     await admin.send("/admin")
-    await admin.press("Mantenimiento")
     # El gate arranca ON (fixture): apagar no requiere pre-vuelo
+    # (v1.6.5: el interruptor vive directo en el dashboard)
     await admin.press("Aprovisionamiento")
     assert admin.answers_with("Aprovisionamiento real: OFF")
     # Activarlo con la pasarela rota: pre-vuelo fallido, el gate NO se activa
@@ -199,7 +199,8 @@ async def test_toggle_live_prevuelo_en_produccion_bloquea_sin_credenciales(env, 
     assert admin.answers_with("Pre-vuelo fallido")
     assert "Pre-vuelo comercial fallido" in admin.text()
     assert "HTTP 403" in admin.text()
-    await admin.press("Mantenimiento")
+    # v1.6.5: el estado del gate se ve en el dashboard (sin Mantenimiento)
+    await admin.press("‹ Panel")
     assert "⛔ OFF" in admin.text()
 
 
@@ -212,7 +213,6 @@ async def test_toggle_live_prevuelo_pasa_con_integraciones_sanos(env, monkeypatc
     admin = await make_client(env, monkeypatch, 999)
     await admin.start()
     await admin.send("/admin")
-    await admin.press("Mantenimiento")
     await admin.press("Aprovisionamiento")  # OFF
     assert admin.answers_with("Aprovisionamiento real: OFF")
     await admin.press("Aprovisionamiento")  # pre-vuelo (mock hproxy get_me ok) → ON
@@ -268,16 +268,18 @@ async def test_catalogo_comercial_sin_etiquetas_ficticias(env, monkeypatch):
     assert "no acepta pagos" in client.text()
 
 
-async def test_mantenimiento_etiqueta_saldo_simulado_y_entorno(env, monkeypatch):
-    """Mantenimiento: saldo SIMULADO vs comercial, catálogo DEMO y entorno con URL."""
+async def test_dashboard_muestra_modo_y_credenciales_muestran_entorno(env, monkeypatch):
+    """v1.6.5: sin Mantenimiento, el dashboard muestra lo esencial del
+    proveedor (modo SIMULADO/comercial y saldo) y el detalle de la pasarela
+    vive en «Credenciales»."""
     await seed_catalog(env)
     admin = await make_client(env, monkeypatch, 999)
     await admin.start()
     await admin.send("/admin")
-    await admin.press("Mantenimiento")
-    assert "SIMULADO — proveedor mock" in admin.text()
-    assert "catálogo DEMO" in admin.text()
-    assert "Pasarela NOWPayments: sandbox" in admin.text()
+    assert "SIMULADO" in admin.text()
+    assert "Saldo proveedor" in admin.text()
+    await admin.press("Credenciales")
+    assert "Pasarela NOWPayments" in admin.text()
     assert "api-sandbox.nowpayments.io" in admin.text()
 
 

@@ -1,7 +1,8 @@
-"""Panel de administración: acceso, dashboard, configuración de precios y FSM.
+"""Panel de administración: acceso, dashboard y sub-pantalla de precios.
 
 Protección: filtro AdminFilter (autorización por ID de Telegram) aplicado a
-mensajes Y callbacks de este router. Toda acción queda en audit_logs.
+mensajes Y callbacks de este router. Toda acción queda en audit_logs (el
+registro se ESCRIBE siempre; el visor de auditoría salió del panel en v1.6.5).
 
 v1.1 (auditoría):
 - Las secciones de navegación limpian el estado FSM: antes, un admin a mitad
@@ -45,18 +46,20 @@ router.message.filter(AdminFilter())
 router.callback_query.filter(AdminFilter())
 
 
-def _admin_kb(pending: int = 0) -> InlineKeyboardMarkup:
-    """v1.6.3: el panel ES el dashboard — todas las secciones a un clic y
-    «Alertas» con el número de pendientes cuando los hay."""
+def _admin_kb(pending: int = 0, live: bool = False) -> InlineKeyboardMarkup:
+    """v1.6.5: panel limpio — tres secciones (Alertas, Productos y precios,
+    Clientes) y los dos controles de sistema directos en el dashboard:
+    el interruptor de aprovisionamiento real y la prueba de credenciales.
+    Exportar, Mantenimiento y Auditoría desaparecieron del panel (el
+    diagnóstico de monedas vive en scripts/costs_report.py --coins)."""
     alerts = f"🚨 Alertas · {pending}" if pending else "🚨 Alertas"
     return kb([
         [btn(alerts, AdminCB(section="incidents").pack()),
-         btn("🧮 Precios", AdminCB(section="pricing").pack())],
-        [btn("🗂 Catálogo", AdminCB(section="catalog").pack()),
-         btn("👥 Clientes", AdminCB(section="clients").pack())],
-        [btn("🔧 Mantenimiento", AdminCB(section="maintenance").pack())],
-        [btn("📤 Exportar", AdminCB(section="export").pack()),
-         btn("📝 Auditoría", AdminCB(section="audit").pack())],
+         btn("🛒 Productos y precios", AdminCB(section="catalog").pack())],
+        [btn("👥 Clientes", AdminCB(section="clients").pack())],
+        [btn("🔁 Aprovisionamiento: " + ("ON → OFF" if live else "OFF → ON"),
+             AdminCB(section="system", action="toggle_live").pack()),
+         btn("🔐 Credenciales", AdminCB(section="system", action="test_auth").pack())],
         [btn("« Volver al menú del cliente", AdminCB(section="exit").pack())],
     ])
 
@@ -67,10 +70,10 @@ def _panel_kb() -> InlineKeyboardMarkup:
 
 
 async def _dashboard(bundle) -> tuple[str, InlineKeyboardMarkup]:
-    """v1.6.3: dashboard-tarjeta — resumen del negocio, estado y pendiente,
-    con todas las secciones a un clic. Solo datos que cambian decisiones:
-    el detalle técnico (monedas, modo, sandbox) vive en Mantenimiento y el
-    detalle de catálogo, en Catálogo."""
+    """v1.6.5: dashboard-tarjeta — resumen del negocio, estado y pendiente,
+    con todas las secciones a un clic. Con Mantenimiento fuera, lo que
+    cambia decisiones (modo simulado/comercial del proveedor) vuelve aquí;
+    el detalle de la pasarela vive en «Credenciales»."""
     session = bundle.session
     now = datetime.now(timezone.utc)
     today = now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -106,8 +109,10 @@ async def _dashboard(bundle) -> tuple[str, InlineKeyboardMarkup]:
         _periodo("7 días", sums_week),
         _periodo("30 días", sums_month),
     ])
+    mock_provider = bundle.settings.hproxy_api_mode == "mock"
     estado = box("🚦 Estado", [
         f"Aprovisionamiento real: {'✅ ON' if live else '⛔ OFF'}",
+        f"Modo proveedor: {'SIMULADO (catálogo DEMO)' if mock_provider else 'live (comercial)'}",
         f"Saldo proveedor: {fmt_usd(balance) if balance is not None else '—'} (umbral {fmt_usd(threshold)})",
         f"Catálogo: {counts['available']} disponibles · {counts['enabled']} a la venta",
         f"Pedidos: {orders_line}",
@@ -119,7 +124,7 @@ async def _dashboard(bundle) -> tuple[str, InlineKeyboardMarkup]:
         f"Pagos antiguos sin confirmar: {len(stale)}",
     ])
     text = f"{resumen}\n\n{SEP}\n\n{estado}\n\n{SEP}\n\n{pendiente}"
-    return text, _admin_kb(pending)
+    return text, _admin_kb(pending, live)
 
 
 @router.message(Command("admin"))
@@ -191,12 +196,11 @@ async def pricing_section(call: CallbackQuery, callback_data: AdminCB, bundle, s
 
 
 async def _render_pricing(call: CallbackQuery, bundle) -> None:
-    """Pinta la vista principal de precios (sin responder el callback).
+    """Pinta la sub-pantalla de precio automático (v1.6.5: ya no es una
+    sección propia del panel — se abre desde «Productos y precios»).
 
-    v1.6.4: el control es simple — UN recargo global para todo lo
-    automático y precio directo por producto en el Catálogo. Las reglas por
-    categoría desaparecieron del panel (el motor sigue honrando las
-    existentes por compatibilidad)."""
+    El control es simple: UN recargo global para los productos sin precio
+    directo y precio directo por producto en la lista de arriba."""
     global_markup = await bundle.settings_svc.get_markup_percent()
     fee = await bundle.settings_svc.get_fee_percent()
     include_fees = await bundle.settings_svc.get_include_fees()
@@ -204,7 +208,7 @@ async def _render_pricing(call: CallbackQuery, bundle) -> None:
     floor = await bundle.settings_svc.get_price_floor_cents()
 
     text = (
-        box("🧮 Precios", [
+        box("🧮 Precio automático", [
             f"Recargo global: {global_markup}%",
             f"Comisión estimada: {fee}%",
             f"Comisiones incluidas en el precio: {'sí' if include_fees else 'no'}",
@@ -212,7 +216,8 @@ async def _render_pricing(call: CallbackQuery, bundle) -> None:
             f"Suelo de precio: {fmt_usd(floor)}",
         ])
         + "\n\n<i>Sin precio directo, cada producto se vende a costo + recargo "
-        "global. El precio directo se fija por producto en el Catálogo.</i>"
+        "global. El precio directo se fija por producto, arriba en "
+        "«Productos y precios».</i>"
     )
     rows = [
         [btn("✏️ Recargo global", AdminCB(section="pricing", action="set", arg="global_markup").pack()),
@@ -221,7 +226,7 @@ async def _render_pricing(call: CallbackQuery, bundle) -> None:
          btn("✏️ Suelo de precio", AdminCB(section="pricing", action="set", arg="price_floor").pack())],
         [btn("🔁 Incluir comisiones: " + ("sí → no" if include_fees else "no → sí"),
              AdminCB(section="pricing", action="toggle_fees").pack())],
-        [btn("‹ Panel", AdminCB(section="dash").pack())],
+        [btn("‹ Productos", AdminCB(section="catalog").pack())],
     ]
     await safe_edit(call.message, text, kb(rows))
 
@@ -289,18 +294,6 @@ async def admin_value_input(message: Message, state: FSMContext, bundle, user):
             rid = int(intent.split(":", 1)[1])
             await abuse_service.resolve_report(bundle.session, rid, text, admin_id)
             await message.answer(f"✅ Reporte #{rid} cerrado.", reply_markup=_panel_kb())
-        elif intent == "provider_balance":
-            cents = parse_usd_amount(text)
-            if cents is None:
-                raise ValueError("Importe no válido")
-            await bundle.settings_svc.set("provider_balance_cents", cents, updated_by=admin_id)
-            await message.answer(f"✅ Balance manual del proveedor = {fmt_usd(cents)}", reply_markup=_panel_kb())
-        elif intent == "min_balance":
-            cents = parse_usd_amount(text)
-            if cents is None:
-                raise ValueError("Importe no válido")
-            await bundle.settings_svc.set("provider_min_balance_alert_cents", cents, updated_by=admin_id)
-            await message.answer(f"✅ Umbral de alerta = {fmt_usd(cents)}", reply_markup=_panel_kb())
         else:
             await message.answer("Entrada no reconocida. Vuelve a abrir el panel.", reply_markup=_panel_kb())
         await bundle.session.commit()

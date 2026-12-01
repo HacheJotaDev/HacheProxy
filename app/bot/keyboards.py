@@ -66,7 +66,7 @@ class DelivCB(CallbackData, prefix="deliv"):
 
 
 class AdminCB(CallbackData, prefix="adm"):
-    section: str         # dash|catalog|pricing|clients|incidents|maintenance|export|audit|exit
+    section: str         # dash|catalog|pricing|clients|incidents|system|exit
     action: str = ""     # acción concreta dentro de la sección
     arg: str = ""
 

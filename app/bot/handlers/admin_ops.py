@@ -1,6 +1,12 @@
-"""Operaciones del panel: catálogo, clientes, incidencias, mantenimiento,
-exportación y auditoría. Todo protegido por AdminFilter (aplicado igual que en
-admin.py), y toda acción queda en audit_logs.
+"""Operaciones del panel: productos y precios, clientes, incidencias y
+sistema (aprovisionamiento real y credenciales). Todo protegido por
+AdminFilter (aplicado igual que en admin.py) y toda acción queda en
+audit_logs.
+
+v1.6.5: Exportar, Mantenimiento (como sección) y Auditoría salieron del
+panel. Lo esencial quedó: el interruptor de aprovisionamiento real y la
+prueba de credenciales (directos en el dashboard); el diagnóstico de
+monedas vive en scripts/costs_report.py --coins.
 
 v1.1 (auditoría):
 - BUG-101/102 (críticos): «Recargo de producto» y «Suspender cliente» usaban
@@ -17,23 +23,20 @@ v1.1 (auditoría):
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
-from aiogram.types import BufferedInputFile, CallbackQuery
+from aiogram.types import CallbackQuery
 
 from app.bot.keyboards import AdminCB, kb, btn
 from app.bot.middlewares import AdminFilter
 from app.bot.states import AdminStates
-from app.bot.utils import SEP, STATUS_LABELS, box, esc, safe_edit
+from app.bot.utils import STATUS_LABELS, box, esc, safe_edit
 from app.db.models import AbuseReport, Order, SupportTicket, User
 from app.logging_setup import get_logger
 from app.money import fmt_usd
 from app.services import abuse as abuse_service
 from app.services import audit, support as support_service
 from app.services import users as users_service
-from app.services.reports import export_ledger_csv, export_orders_csv, export_payments_csv
 
 logger = get_logger(__name__)
 
@@ -63,7 +66,10 @@ async def _render_catalog(call: CallbackQuery, bundle, page: int = 0, show_retir
     products, total, total_pages = await bundle.catalog.admin_catalog_page(
         page, CATALOG_PAGE_SIZE, include_retired=show_retired
     )
-    title = "<b>🗂 Catálogo retirado</b>" if show_retired else "<b>🗂 Catálogo</b>"
+    # v1.6.5: «Catálogo» y «Precios» eran lo mismo a ojos del dueño — ahora
+    # es UNA sección: los productos (con su costo y su precio) y el ajuste
+    # del precio automático conviven aquí.
+    title = "<b>🛒 Productos retirados</b>" if show_retired else "<b>🛒 Productos y precios</b>"
     lines = [f"{title} — {total} productos (página {page + 1}/{total_pages})", ""]
     rows = []
     for p in products:
@@ -116,11 +122,14 @@ async def _render_catalog(call: CallbackQuery, bundle, page: int = 0, show_retir
         btn("💵 Verificar costes", AdminCB(section="catalog", action="verify_costs").pack()),
     ])
     rows.append([
-        btn("🙈 Ocultar retirados" if show_retired else "👁 Ver retirados",
-             AdminCB(section="catalog", action="retired", arg="0" if show_retired else "1").pack()),
+        btn("🧮 Precio automático", AdminCB(section="pricing").pack()),
         btn("🔄 Sincronizar", AdminCB(section="catalog", action="sync").pack()),
     ])
-    rows.append([btn("‹ Panel", AdminCB(section="dash").pack())])
+    rows.append([
+        btn("🙈 Ocultar retirados" if show_retired else "👁 Ver retirados",
+             AdminCB(section="catalog", action="retired", arg="0" if show_retired else "1").pack()),
+        btn("‹ Panel", AdminCB(section="dash").pack()),
+    ])
     await safe_edit(call.message, "\n".join(lines), kb(rows))
 
 
@@ -541,11 +550,11 @@ async def _render_incidents(call: CallbackQuery, bundle) -> None:
     await safe_edit(call.message, lines, kb(rows))
 
 
-# ---------------------------------------------------------------- mantenimiento
+# ---------------------------------------------------------------- sistema
 
 
-@router.callback_query(AdminCB.filter(F.section == "maintenance"))
-async def maintenance_section(call: CallbackQuery, callback_data: AdminCB, bundle, state: FSMContext):
+@router.callback_query(AdminCB.filter(F.section == "system"))
+async def system_section(call: CallbackQuery, callback_data: AdminCB, bundle, state: FSMContext):
     action = callback_data.action or ""
     if action == "toggle_live":
         current = await bundle.settings_svc.get_live_orders_enabled()
@@ -582,8 +591,7 @@ async def maintenance_section(call: CallbackQuery, callback_data: AdminCB, bundl
                     + "\n\nVerifícalo con «🔐 Probar credenciales» y vuelve a intentarlo. "
                     "Todo lo anterior son consultas de solo lectura.",
                     reply_markup=kb([
-                        [btn("🔐 Probar credenciales", AdminCB(section="maintenance", action="test_auth").pack())],
-                        [btn("‹ Mantenimiento", AdminCB(section="maintenance").pack())],
+                        [btn("🔐 Credenciales", AdminCB(section="system", action="test_auth").pack())],
                         [btn("‹ Panel", AdminCB(section="dash").pack())],
                     ]),
                 )
@@ -605,31 +613,10 @@ async def maintenance_section(call: CallbackQuery, callback_data: AdminCB, bundl
                     + ". En producción la puerta comercial bloqueará las ventas.",
                     show_alert=True,
                 )
-                await _render_maintenance(call, bundle)
+                await _render_dashboard(call, bundle)
                 return
         await call.answer(f"Aprovisionamiento real: {'ON' if new_value else 'OFF'}", show_alert=True)
-        await _render_maintenance(call, bundle)
-        return
-    if action == "sync_catalog":
-        result = await bundle.catalog.sync_catalog(bundle.hproxy, actor_id=call.from_user.id)
-        await call.answer("Sincronizado" if result.get("ok") else "Fallo", show_alert=True)
-        await _render_maintenance(call, bundle)
-        return
-    if action == "coins":
-        await call.answer("Consultando (solo lectura)…")
-        await _render_coins(call, bundle)
-        return
-    if action == "set_balance":
-        await state.update_data(intent="provider_balance")
-        await state.set_state(AdminStates.waiting_value)
-        await safe_edit(call.message, "Envía el balance manual del proveedor en USD:", reply_markup=_cancel_kb())
-        await call.answer()
-        return
-    if action == "set_min_balance":
-        await state.update_data(intent="min_balance")
-        await state.set_state(AdminStates.waiting_value)
-        await safe_edit(call.message, "Envía el umbral de alerta de saldo en USD:", reply_markup=_cancel_kb())
-        await call.answer()
+        await _render_dashboard(call, bundle)
         return
     if action == "test_auth":
         # v1.2.0: validación de credenciales de SOLO LECTURA, corregida.
@@ -714,8 +701,7 @@ async def maintenance_section(call: CallbackQuery, callback_data: AdminCB, bundl
             "pago ni pedido.</i>"
         )
         rows = [
-            [btn("🔁 Repetir prueba", AdminCB(section="maintenance", action="test_auth").pack())],
-            [btn("‹ Mantenimiento", AdminCB(section="maintenance").pack())],
+            [btn("🔁 Repetir prueba", AdminCB(section="system", action="test_auth").pack())],
             [btn("‹ Panel", AdminCB(section="dash").pack())],
         ]
         await safe_edit(call.message, text, kb(rows))
@@ -723,183 +709,14 @@ async def maintenance_section(call: CallbackQuery, callback_data: AdminCB, bundl
         return
 
     await state.clear()
-    await _render_maintenance(call, bundle)
+    await _render_dashboard(call, bundle)
     await call.answer()
 
 
-async def _render_maintenance(call: CallbackQuery, bundle) -> None:
-    """Pinta la vista de mantenimiento (sin responder el callback)."""
-    live = await bundle.settings_svc.get_live_orders_enabled()
-    balance = await bundle.settings_svc.get_provider_balance_cents()
-    threshold = await bundle.settings_svc.get_provider_min_balance_cents()
-    mock_provider = bundle.settings.hproxy_api_mode == "mock"
-    balance_label = (
-        f"{fmt_usd(balance) if balance is not None else '—'} (SIMULADO — proveedor mock)"
-        if mock_provider
-        else f"{fmt_usd(balance) if balance is not None else '—'} (comercial)"
-    )
-    counts = await bundle.catalog.counts()
-    # v1.6.3: tarjeta única; la sincronización del catálogo vive SOLO en
-    # Catálogo (antes estaba duplicada aquí).
-    text = (
-        box("🔧 Mantenimiento", [
-            f"Aprovisionamiento real (LIVE_ORDERS): {'✅ ON' if live else '⛔ OFF'}",
-            f"Balance: {balance_label}",
-            f"Umbral de alerta: {fmt_usd(threshold)}",
-            f"Modo proveedor: {'SIMULADO (catálogo DEMO — no apto para venta real)' if mock_provider else 'live (comercial)'}",
-            f"Productos: {counts['available']} disponibles · {counts['enabled']} a la venta · "
-            f"{counts['pending_cost']} por verificar · {counts['retired']} retirados",
-        ])
-        + f"\n\n{SEP}\n\n"
-        f"Pasarela NOWPayments: <b>{esc(bundle.settings.nowpayments_environment)}</b> "
-        f"({esc(bundle.settings.nowpayments_base_url)}) · "
-        f"Tolerancia de precio: {bundle.settings.price_drift_tolerance_percent}%"
-    )
-    rows = [
-        [btn("🔁 Aprovisionamiento: " + ("ON → OFF" if live else "OFF → ON"),
-             AdminCB(section="maintenance", action="toggle_live").pack())],
-        [btn("🔐 Probar credenciales", AdminCB(section="maintenance", action="test_auth").pack())],
-        [btn("💱 Monedas", AdminCB(section="maintenance", action="coins").pack())],
-        [btn("💵 Balance manual", AdminCB(section="maintenance", action="set_balance").pack()),
-         btn("🔔 Umbral saldo", AdminCB(section="maintenance", action="set_min_balance").pack())],
-        [btn("‹ Panel", AdminCB(section="dash").pack())],
-    ]
-    await safe_edit(call.message, text, kb(rows))
+async def _render_dashboard(call: CallbackQuery, bundle) -> None:
+    """v1.6.5: sin Mantenimiento, los controles de sistema vuelven al
+    dashboard tras cada cambio (una sola pantalla que manda)."""
+    from app.bot.handlers.admin import _dashboard
 
-
-async def _render_coins(call: CallbackQuery, bundle) -> None:
-    """v1.4.0 (BUG-04): diagnóstico de monedas, distinguiendo causas reales.
-
-    Contrasta las tres fuentes oficiales (monedas del comercio con clave,
-    monedas generales públicas y monedas habilitadas en esta tienda) y
-    distingue una lista VACÍA real de un error HTTP, timeout o fallo de
-    interpretación. Solo consultas GET: este bot jamás cambia ajustes de la
-    cuenta NOWPayments (compartida con otras tiendas).
-    """
-    diag = await bundle.payments.diagnose_coins()
-    m, pub = diag["merchant"], diag["public"]
-    # v1.4.1: con error de lectura (parse/HTTP/red) NO se muestra un recuento
-    # — las monedas pueden existir pero no haberse podido leer.
-    merchant_line = (
-        f"· Monedas del comercio (GET /merchant/coins): <b>{m['count']}</b>"
-        + (f" — muestra: {esc(', '.join(m['sample']))}" if m["sample"] else "")
-        + (f" · forma de la respuesta: {esc(m['shape'])}" if m.get("shape") else "")
-    )
-    if m["status"] == "parse_error":
-        merchant_line = (
-            "· Monedas del comercio (GET /merchant/coins): <b>⛔ ILEGIBLES</b> — la API "
-            "respondió, pero la respuesta no se pudo interpretar "
-            f"({esc(m['error'])}). No se informa «0 monedas»: puede haberlas."
-        )
-    elif m["status"] != "ok":
-        merchant_line = (
-            f"· Monedas del comercio: <b>⛔ {esc(m['status'])}</b> ({esc(m['error'])}) — "
-            "recuento desconocido, NO cero."
-        )
-    pub_line = (
-        f"· Monedas generales (GET /currencies, público): {pub['count']} disponibles"
-        + (f" — muestra: {esc(', '.join(pub['sample'][:5]))}" if pub["sample"] else "")
-        if pub["status"] == "ok"
-        else f"· Monedas generales: ⛔ {esc(pub['status'])} ({esc(pub['error'])})"
-    )
-    store = diag["store"]
-    store_line = (
-        "· Monedas habilitadas en esta tienda: " + (esc(", ".join(store)) if store else "lista propia vacía (se usan las del comercio)")
-    )
-    conclusion_map = {
-        "ok": "✅ La pasarela reporta monedas del comercio.",
-        "empty_merchant_coins": (
-            "⛔ La API responde, pero tu comercio NOWPayments tiene <b>0 monedas habilitadas</b>. "
-            "Actívalas en el panel de NOWPayments con la cuenta del titular: "
-            "<b>Account → Coin settings (Coins)</b>. Este bot NO cambia ese ajuste "
-            "(la cuenta es compartida con otras tiendas)."
-        ),
-        "merchant_coins_parse_error": (
-            "⚠️ La API respondió, pero la respuesta no se pudo <b>interpretar</b> "
-            "(formato desconocido). <b>NO</b> significa que el comercio tenga 0 monedas: "
-            "son ilegibles. Reporta la respuesta cruda (sin claves) para adaptar el parser."
-        ),
-        "merchant_coins_error": (
-            "⚠️ La API general responde, pero la consulta de monedas del comercio "
-            f"falló ({esc(m['error'])}): revisa la clave API y su entorno "
-            "(401/403 = clave o entorno equivocado)."
-        ),
-        "api_unreachable": "⛔ La API de NOWPayments no responde (red o HTTP).",
-    }
-    text = (
-        "<b>💱 Monedas de pago (diagnóstico de solo lectura)</b>\n\n"
-        f"{merchant_line}\n{pub_line}\n{store_line}\n\n"
-        "<b>Conclusión</b>\n" + conclusion_map.get(diag["conclusion"], esc(diag["conclusion"]))
-        + "\n\n<i>Solo consultas GET autenticadas: nada se crea ni se modifica "
-        "en la cuenta NOWPayments.</i>"
-    )
-    await safe_edit(
-        call.message, text,
-        kb([
-            [btn("🔁 Repetir diagnóstico", AdminCB(section="maintenance", action="coins").pack())],
-            [btn("‹ Mantenimiento", AdminCB(section="maintenance").pack())],
-        ]),
-    )
-
-
-# ---------------------------------------------------------------- exportación
-
-
-@router.callback_query(AdminCB.filter(F.section == "export"))
-async def export_section(call: CallbackQuery, callback_data: AdminCB, bundle, state: FSMContext):
-    await state.clear()
-    action = callback_data.action or ""
-    now = datetime.now(timezone.utc)
-    ranges = {"orders7": (7, "orders"), "orders30": (30, "orders"), "ledger30": (30, "ledger"), "payments30": (30, "payments")}
-    if action in ranges:
-        days, kind = ranges[action]
-        start = now - timedelta(days=days)
-        session = bundle.session
-        if kind == "orders":
-            data = await export_orders_csv(session, start, now)
-            name = f"hacheproxy_orders_{days}d.csv"
-        elif kind == "ledger":
-            data = await export_ledger_csv(session, start, now)
-            name = f"hacheproxy_ledger_{days}d.csv"
-        else:
-            data = await export_payments_csv(session, start, now)
-            name = f"hacheproxy_payments_{days}d.csv"
-        await call.message.answer_document(
-            BufferedInputFile(data, filename=name), caption=f"Exportación {kind} ({days} días)"
-        )
-        await audit.log(bundle.session, "report.exported", actor_type="admin",
-                        actor_id=call.from_user.id, entity_type="report", data={"kind": kind, "days": days})
-        await call.answer("Enviado")
-        return
-    rows = [
-        [btn("📄 Pedidos 7 días", AdminCB(section="export", action="orders7").pack()),
-         btn("📄 Pedidos 30 días", AdminCB(section="export", action="orders30").pack())],
-        [btn("📄 Libro contable 30d", AdminCB(section="export", action="ledger30").pack()),
-         btn("📄 Pagos 30d", AdminCB(section="export", action="payments30").pack())],
-        [btn("‹ Panel", AdminCB(section="dash").pack())],
-    ]
-    await safe_edit(call.message, "<b>📤 Exportar informes (CSV)</b>", kb(rows))
-    await call.answer()
-
-
-# ---------------------------------------------------------------- auditoría
-
-
-@router.callback_query(AdminCB.filter(F.section == "audit"))
-async def audit_section(call: CallbackQuery, bundle, state: FSMContext):
-    await state.clear()
-    entries = await audit.tail(bundle.session, limit=15)
-    lines = ["<b>📝 Auditoría · últimas acciones</b>", ""]
-    for e in entries:
-        actor = f"{e.actor_type}:{e.actor_id or '-'}"
-        lines.append(
-            f"· <code>{e.created_at:%m-%d %H:%M}</code> {esc(actor)} {esc(e.action)} "
-            f"{esc(e.entity_type or '')} {esc(e.entity_id or '')}"
-        )
-    if not entries:
-        lines.append("· Sin registros todavía.")
-    await safe_edit(
-        call.message, "\n".join(lines),
-        kb([[btn("‹ Panel", AdminCB(section="dash").pack())]]),
-    )
-    await call.answer()
+    text, markup = await _dashboard(bundle)
+    await safe_edit(call.message, text, reply_markup=markup)
