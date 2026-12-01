@@ -246,7 +246,7 @@ async def test_tickets_historicos_conservados_y_visibles_al_admin(env, monkeypat
     await admin.start()
     await admin.press("Panel de administración")
     await admin.press("Alertas")
-    assert "Tickets abiertos · 1" in admin.text()
+    assert "Tickets abiertos: 1" in admin.text()
     await admin.press("Ticket #")
     assert "Consulta histórica" in admin.text()
     # La tabla sigue existiendo (conservación histórica, sin migraciones).

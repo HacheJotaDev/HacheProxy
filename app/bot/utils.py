@@ -58,6 +58,25 @@ def esc(text: str | None) -> str:
     return html.escape(str(text or ""))
 
 
+# ------------------------------------------------------------------ estilo
+# v1.6.3: estilo «caja» del sistema de diseño (pedido por el propietario):
+# pantallas tarjeta con marco ╭───✦ … ╰───✦ y bloques separados por «┈».
+# Se usa en tarjetas de campos fijos (bienvenida, dashboard, fichas);
+# las listas variables mantienen el encabezado en negrita.
+BOX_OPEN = "╭───✦"
+BOX_ITEM = "├─"
+BOX_CLOSE = "╰───✦"
+SEP = "┈" * 14
+
+
+def box(title: str, items: list[str]) -> str:
+    """Tarjeta visual: título con marco y una línea «├─» por campo."""
+    lines = [f"{BOX_OPEN} {title}"]
+    lines += [f"{BOX_ITEM} {item}" for item in items]
+    lines.append(BOX_CLOSE)
+    return "\n".join(lines)
+
+
 async def safe_edit(message: Message, text: str, reply_markup=None) -> None:
     try:
         await message.edit_text(text, reply_markup=reply_markup)

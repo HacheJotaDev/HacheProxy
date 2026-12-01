@@ -277,7 +277,7 @@ async def test_mantenimiento_etiqueta_saldo_simulado_y_entorno(env, monkeypatch)
     await admin.press("Mantenimiento")
     assert "SIMULADO — proveedor mock" in admin.text()
     assert "catálogo DEMO" in admin.text()
-    assert "Entorno NOWPayments: sandbox" in admin.text()
+    assert "Pasarela NOWPayments: sandbox" in admin.text()
     assert "api-sandbox.nowpayments.io" in admin.text()
 
 

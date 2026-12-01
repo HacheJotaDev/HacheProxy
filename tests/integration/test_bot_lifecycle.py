@@ -23,7 +23,6 @@ from aiogram.client.session.base import BaseSession
 
 import aiogram  # noqa: F401  (se parchea aiogram.Bot para inyectar la sesión falsa)
 
-from app.bot import texts
 from app.main import build_bot, run_bot
 from app.services.supervisor import TaskSupervisor
 
@@ -220,8 +219,9 @@ async def test_run_bot_long_polling_con_cliente_simulado(env, fake_telegram, cap
     # solo es posible con el proveedor real (main.require_live_integrations).
     send = next(m for n, m in session.calls if n == "SendMessage")
     assert send.chat_id == ADMIN_TG_ID
-    assert send.text.startswith(texts.WELCOME)
-    assert send.text == texts.WELCOME
+    # v1.6.3: la bienvenida saluda por nombre y va en estilo caja.
+    assert send.text.startswith("👋 Hola")
+    assert "╭───✦ 🌐 HacheProxy" in send.text
     assert send.reply_markup is not None
 
 

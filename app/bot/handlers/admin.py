@@ -26,7 +26,7 @@ from sqlalchemy import func, select
 
 from app.bot.keyboards import AdminCB, btn, kb
 from app.bot.states import AdminStates
-from app.bot.utils import esc, safe_edit
+from app.bot.utils import SEP, box, esc, safe_edit
 from app.db.models import Order, PricingRule, User
 from app.logging_setup import get_logger
 from app.money import fmt_usd, parse_percent, parse_usd_amount
@@ -46,38 +46,90 @@ router.message.filter(AdminFilter())
 router.callback_query.filter(AdminFilter())
 
 
-def _admin_kb() -> InlineKeyboardMarkup:
-    """Panel principal: agrupado por categorías de operación."""
+def _admin_kb(pending: int = 0) -> InlineKeyboardMarkup:
+    """v1.6.3: el panel ES el dashboard — todas las secciones a un clic y
+    «Alertas» con el número de pendientes cuando los hay."""
+    alerts = f"🚨 Alertas · {pending}" if pending else "🚨 Alertas"
     return kb([
-        [btn("📊 Dashboard", AdminCB(section="dash").pack()),
-         btn("🚨 Alertas", AdminCB(section="incidents").pack())],
-        [btn("🧮 Precios", AdminCB(section="pricing").pack()),
-         btn("🗂 Catálogo", AdminCB(section="catalog").pack())],
-        [btn("👥 Clientes", AdminCB(section="clients").pack())],
-        [btn("🔧 Mantenimiento", AdminCB(section="maintenance").pack()),
-         btn("📤 Exportar", AdminCB(section="export").pack())],
-        [btn("📝 Auditoría", AdminCB(section="audit").pack())],
+        [btn(alerts, AdminCB(section="incidents").pack()),
+         btn("🧮 Precios", AdminCB(section="pricing").pack())],
+        [btn("🗂 Catálogo", AdminCB(section="catalog").pack()),
+         btn("👥 Clientes", AdminCB(section="clients").pack())],
+        [btn("🔧 Mantenimiento", AdminCB(section="maintenance").pack())],
+        [btn("📤 Exportar", AdminCB(section="export").pack()),
+         btn("📝 Auditoría", AdminCB(section="audit").pack())],
         [btn("« Volver al menú del cliente", AdminCB(section="exit").pack())],
     ])
 
 
 def _panel_kb() -> InlineKeyboardMarkup:
-    """Retorno al panel desde los flujos de entrada de datos."""
+    """Retorno al panel (dashboard) desde los flujos de entrada de datos."""
     return kb([[btn("🛠 Volver al panel", AdminCB(section="dash").pack())]])
 
 
-PANEL_TITLE = (
-    "<b>🛠 Panel de administración</b>\n\n"
-    "Operación: <b>Dashboard</b> · <b>Alertas</b>\n"
-    "Comercio: <b>Precios</b> · <b>Catálogo</b>\n"
-    "Clientes y sistema: <b>Clientes</b> · <b>Mantenimiento</b> · <b>Exportar</b> · <b>Auditoría</b>"
-)
+async def _dashboard(bundle) -> tuple[str, InlineKeyboardMarkup]:
+    """v1.6.3: dashboard-tarjeta — resumen del negocio, estado y pendiente,
+    con todas las secciones a un clic. Solo datos que cambian decisiones:
+    el detalle técnico (monedas, modo, sandbox) vive en Mantenimiento y el
+    detalle de catálogo, en Catálogo."""
+    session = bundle.session
+    now = datetime.now(timezone.utc)
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    sums_today = await ledger.sums_by_type(session, today)
+    sums_week = await ledger.sums_by_type(session, today - timedelta(days=7))
+    sums_month = await ledger.sums_by_type(session, today - timedelta(days=30))
+
+    def _periodo(label: str, sums) -> str:
+        revenue = sums["revenue"]["credit"] - sums["revenue"]["debit"]
+        return (
+            f"{label}: Ingresos {fmt_usd(revenue)} · "
+            f"Bruto {fmt_usd(ledger.gross_profit_cents(sums))} · "
+            f"Neto {fmt_usd(ledger.net_profit_cents(sums))}"
+        )
+
+    res = await session.execute(select(Order.status, func.count(Order.id)).group_by(Order.status))
+    status_counts = {status: int(cnt) for status, cnt in res.all()}
+
+    balance = await bundle.settings_svc.get_provider_balance_cents()
+    threshold = await bundle.settings_svc.get_provider_min_balance_cents()
+    live = await bundle.settings_svc.get_live_orders_enabled()
+    counts = await bundle.catalog.counts()
+
+    reviews = await bundle.orders.by_status("review", limit=5)
+    stale = await bundle.orders.stale_awaiting_payment(older_than_hours=2, limit=10)
+    open_tickets = await support_service.open_tickets(session, limit=5)
+    open_abuse = await abuse_service.open_reports(session, limit=5)
+    pending = len(reviews) + len(stale) + len(open_tickets) + len(open_abuse)
+
+    orders_line = " · ".join(f"{k}: {v}" for k, v in status_counts.items() if v) or "sin pedidos todavía"
+    resumen = box("📊 Dashboard", [
+        _periodo("Hoy", sums_today),
+        _periodo("7 días", sums_week),
+        _periodo("30 días", sums_month),
+    ])
+    estado = box("🚦 Estado", [
+        f"Aprovisionamiento real: {'✅ ON' if live else '⛔ OFF'}",
+        f"Saldo proveedor: {fmt_usd(balance) if balance is not None else '—'} (umbral {fmt_usd(threshold)})",
+        f"Catálogo: {counts['available']} disponibles · {counts['enabled']} a la venta",
+        f"Pedidos: {orders_line}",
+    ])
+    pendiente = box("📌 Pendiente", [
+        f"Pedidos en revisión: {len(reviews)}",
+        f"Tickets abiertos: {len(open_tickets)}",
+        f"Reportes de abuso: {len(open_abuse)}",
+        f"Pagos antiguos sin confirmar: {len(stale)}",
+    ])
+    text = f"{resumen}\n\n{SEP}\n\n{estado}\n\n{SEP}\n\n{pendiente}"
+    return text, _admin_kb(pending)
 
 
 @router.message(Command("admin"))
-async def admin_cmd(message: Message, user, state: FSMContext):
+async def admin_cmd(message: Message, bundle, user, state: FSMContext):
+    """v1.6.3: /admin abre directamente el dashboard — la pantalla-título
+    anterior solo repetía los nombres de los botones que están debajo."""
     await state.clear()
-    await message.answer(PANEL_TITLE, reply_markup=_admin_kb())
+    text, markup = await _dashboard(bundle)
+    await message.answer(text, reply_markup=markup)
 
 
 @router.callback_query(AdminCB.filter(F.section == "exit"))
@@ -101,61 +153,8 @@ async def admin_exit(call: CallbackQuery, bundle, user, state: FSMContext):
 @router.callback_query(AdminCB.filter(F.section == "dash"))
 async def admin_dashboard(call: CallbackQuery, bundle, state: FSMContext):
     await state.clear()
-    session = bundle.session
-    now = datetime.now(timezone.utc)
-    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    week = today - timedelta(days=7)
-    month = today - timedelta(days=30)
-
-    sums_today = await ledger.sums_by_type(session, today)
-    sums_week = await ledger.sums_by_type(session, week)
-    sums_month = await ledger.sums_by_type(session, month)
-
-    res = await session.execute(select(Order.status, func.count(Order.id)).group_by(Order.status))
-    status_counts = {status: int(cnt) for status, cnt in res.all()}
-
-    balance = await bundle.settings_svc.get_provider_balance_cents()
-    threshold = await bundle.settings_svc.get_provider_min_balance_cents()
-    live = await bundle.settings_svc.get_live_orders_enabled()
-
-    open_tickets = len(await support_service.open_tickets(session))
-    open_abuse = len(await abuse_service.open_reports(session))
-
-    def _money(label: str, sums) -> str:
-        revenue = sums["revenue"]["credit"] - sums["revenue"]["debit"]
-        gross = ledger.gross_profit_cents(sums)
-        net = ledger.net_profit_cents(sums)
-        return (
-            f"<b>{label}</b>\n"
-            f"· Ingresos {fmt_usd(revenue)} · Bruto {fmt_usd(gross)} · Neto {fmt_usd(net)}"
-        )
-
-    counts = await bundle.catalog.counts()
-    review_orders = status_counts.get("review", 0)
-    store_coins = await bundle.settings_svc.get_enabled_currencies()
-    text = (
-        "<b>📊 Dashboard</b>\n\n"
-        + "\n".join([_money("Hoy", sums_today), "", _money("Últimos 7 días", sums_week), "",
-                     _money("Últimos 30 días", sums_month)])
-        + "\n\n<b>Pedidos por estado</b>\n"
-        + " · ".join(f"{k}: {v}" for k, v in status_counts.items() if v)
-        + "\n\n<b>Proveedor</b>\n"
-        f"· Saldo: {fmt_usd(balance) if balance is not None else '—'} (umbral {fmt_usd(threshold)})\n"
-        f"· Aprovisionamiento real: <b>{'✅ habilitado' if live else '⛔ deshabilitado'}</b>\n"
-        "\n<b>Catálogo</b>\n"
-        f"· Disponibles: {counts['available']} · A la venta: {counts['enabled']}\n"
-        f"· Precio pendiente de verificar: {counts['pending_cost']} · Retirados: {counts['retired']}\n"
-        f"· Monedas de pago habilitadas en la tienda: {len(store_coins)}"
-        + (f" ({esc(', '.join(store_coins))})" if store_coins else " (las del comercio NOWPayments)")
-        + "\n\n<b>Pendiente de gestión</b>\n"
-        f"· Pedidos en revisión: {review_orders}\n"
-        f"· Tickets abiertos: {open_tickets}\n"
-        f"· Reportes de abuso: {open_abuse}\n"
-        "\n<b>Sistema</b>\n"
-        f"· Modo proveedor: {esc(bundle.settings.hproxy_api_mode)} · "
-        f"NOWPayments sandbox: {'sí' if bundle.settings.nowpayments_sandbox else 'no'}"
-    )
-    await safe_edit(call.message, text, reply_markup=_admin_kb())
+    text, markup = await _dashboard(bundle)
+    await safe_edit(call.message, text, reply_markup=markup)
     await call.answer()
 
 
@@ -223,13 +222,14 @@ async def _render_pricing(call: CallbackQuery, bundle) -> None:
         rule_lines.append(f"· {scope}: {detail}")
 
     text = (
-        "<b>🧮 Precios y recargos</b>\n\n"
-        f"· Recargo global: <b>{global_markup}%</b>\n"
-        f"· Comisión estimada: <b>{fee}%</b>\n"
-        f"· Comisiones incluidas en el precio: <b>{'sí' if include_fees else 'no'}</b>\n"
-        f"· Beneficio mínimo aceptable: <b>{fmt_usd(min_profit)}</b>\n"
-        f"· Suelo de precio: <b>{fmt_usd(floor)}</b>\n\n"
-        "<b>Reglas adicionales</b>\n"
+        box("🧮 Precios", [
+            f"Recargo global: {global_markup}%",
+            f"Comisión estimada: {fee}%",
+            f"Comisiones incluidas en el precio: {'sí' if include_fees else 'no'}",
+            f"Beneficio mínimo aceptable: {fmt_usd(min_profit)}",
+            f"Suelo de precio: {fmt_usd(floor)}",
+        ])
+        + "\n\n<b>Reglas adicionales</b>\n"
         + ("\n".join(rule_lines) if rule_lines else "· Sin reglas adicionales.")
     )
     rows = [

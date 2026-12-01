@@ -149,7 +149,7 @@ async def test_admin_la_seccion_se_llama_alertas(env, monkeypatch):
     text = admin.text()
     assert "Alertas" in text
     assert "Incidencias" not in text
-    assert "Tickets abiertos · 1" in text
+    assert "Tickets abiertos: 1" in text
     await admin.press("‹ Panel")
     await admin.press("Volver al menú del cliente")
     assert "Menú principal" in admin.text()

@@ -8,6 +8,8 @@ Convenciones visuales (idénticas en Android, iOS y Telegram Desktop):
 - Emojis: solo uno por encabezado y en botones de navegación principal.
 - Pie de marca (cursiva) únicamente en pantallas de nivel superior.
 
+v1.6.3 — estilo «caja»: pantallas tarjeta con marco ╭───✦ … ╰───✦ y
+bloques separados por «┈» (pedido del propietario); el saludo es personal.
 v1.6.2 — rediseño limpio: sin pantalla de condiciones (el pedido conserva
 su sello interno de versión), sin pantalla de soporte (solo un botón
 «✉️ Contacto» directo cuando hay contacto configurado) y sin tecnicismos
@@ -20,12 +22,19 @@ BRAND = "HacheProxy"
 
 # ------------------------------------------------------------------ arranque
 
-# v1.6.2: bienvenida limpia — marca, propuesta de valor y siguiente paso.
+# v1.6.3: bienvenida con el estilo «caja» pedido: saludo personal,
+# ventajas en tarjeta y CTA única. El pie «⭐️ Contacto» lo añade start.py
+# solo cuando hay contacto oficial configurado.
 WELCOME = (
-    "<b>🌐 {brand}</b>\n"
-    "<i>Proxies premium · pago en criptomonedas.</i>\n\n"
-    "Elige tu plan, paga en cripto y recibe tus proxies aquí mismo."
-).format(brand=BRAND)
+    "{greeting}\n\n"
+    "╭───✦ 🌐 HacheProxy\n"
+    "├─ ⚡ Proxies premium de alto rendimiento\n"
+    "├─ 💳 Pago en criptomonedas\n"
+    "├─ 🚀 Entrega automática en minutos\n"
+    "╰───✦\n\n"
+    "┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈\n\n"
+    "Elige tu plan y recibe tus proxies aquí mismo 👇"
+)
 
 MENU_TITLE = "<b>Menú principal</b>\n\n¿Qué quieres hacer?"
 

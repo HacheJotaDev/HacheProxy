@@ -143,7 +143,7 @@ def test_textos_de_pantalla_dentro_del_limite():
         "raw_payload": {"pay_address": "0x" + "a" * 40, "pay_amount": "0.0025"},
     })()
     screens = [
-        texts.WELCOME,
+        texts.WELCOME.format(greeting="👋 Hola, Cliente"),
         texts.MENU_TITLE,
         texts.ERROR_GENERIC,
         texts.SUSPENDED_TEXT.format(reason="motivo " * 100),

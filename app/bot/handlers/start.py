@@ -17,7 +17,7 @@ from aiogram.types import CallbackQuery, Message
 
 from app.bot import texts
 from app.bot.keyboards import MenuCB, main_menu
-from app.bot.utils import safe_edit
+from app.bot.utils import esc, safe_edit
 
 router = Router(name="start")
 
@@ -28,17 +28,29 @@ def _menu(user, bundle):
     return main_menu(user.role == "admin", support_username=username)
 
 
+def _welcome(message: Message, bundle) -> str:
+    """v1.6.3: bienvenida personal (saludo por nombre) en estilo caja; el
+    pie «⭐️ Contacto» solo aparece con contacto oficial configurado."""
+    name = (message.from_user.first_name or "").strip()
+    greeting = f"👋 Hola, <b>{esc(name)}</b>" if name else "👋 ¡Hola!"
+    text = texts.WELCOME.format(greeting=greeting)
+    username = (bundle.settings.support_username or "").strip().lstrip("@")
+    if username:
+        text += f"\n\n⭐️ Contacto: @{esc(username)}"
+    return text
+
+
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext, bundle, user):
     await state.clear()
-    await message.answer(texts.WELCOME, reply_markup=_menu(user, bundle))
+    await message.answer(_welcome(message, bundle), reply_markup=_menu(user, bundle))
 
 
 @router.message(Command("help"))
 async def cmd_help(message: Message, state: FSMContext, bundle, user):
     """v1.6.2: /help muestra la misma bienvenida breve — sin manual largo."""
     await state.clear()
-    await message.answer(texts.WELCOME, reply_markup=_menu(user, bundle))
+    await message.answer(_welcome(message, bundle), reply_markup=_menu(user, bundle))
 
 
 @router.message(Command("cancel"))

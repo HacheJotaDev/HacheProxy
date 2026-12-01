@@ -418,10 +418,12 @@ async def test_informe_de_costos_completo_funciona(env, monkeypatch):
     await admin.start()
     await admin.send("/admin")
     await admin.press("Catálogo")
+    informe_desde = len(admin.screens)
     await admin.press("Informe de costos")
     # El informe se parte en varios mensajes (límite de Telegram): se busca
     # en todas las pantallas enviadas. Los 11 productos, verificados o
-    # pendientes con causa — sin inventar ningún $0.00.
+    # pendientes con causa — sin inventar ningún $0.00. (v1.6.3: el dashboard
+    # puede mostrar $0.00 de caja vacía — cero REAL, no inventado.)
     assert admin.visible("Residencial Lite (demo)")
     assert admin.visible("Costo revendedor: $0.40/GB")
     assert admin.visible("Precio público del proveedor: $0.55/GB")
@@ -429,7 +431,7 @@ async def test_informe_de_costos_completo_funciona(env, monkeypatch):
     assert admin.visible("ISP dedicado por IP (demo)")
     # El parque retirado/aparcado aparece con su estado real.
     assert admin.visible("retired") or admin.visible("parked") or admin.visible("sin disponibilidad")
-    for screen_text in admin.screens:
+    for screen_text in admin.screens[informe_desde:]:
         assert "$0.00" not in (screen_text.get("text") or "")
 
 

@@ -2,6 +2,41 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.6.3] — 2026-12-01
+
+Estilo «caja» (el diseño pedido, mejorado) y panel de administración a un
+clic.
+
+**Estilo «caja» (╭───✦ … ╰───✦):**
+- Bienvenida con saludo personal («👋 Hola, {nombre}»), tarjeta de ventajas
+  y CTA única; el pie «⭐️ Contacto» aparece solo si hay contacto
+  configurado. /help repite exactamente la misma pantalla.
+- Helpers box()/SEP en el sistema de diseño; las tarjetas se usan en
+  pantallas de campos fijos (dashboard, fichas, configuración).
+
+**Panel admin — más fácil de usar:**
+- /admin abre DIRECTO el dashboard: fuera la pantalla-título que solo
+  repetía los nombres de los botones. Todas las secciones a un clic.
+- «Alertas» con badge de pendientes («🚨 Alertas · 2») y tarjeta-resumen
+  de las cuatro colas (revisión, tickets, abuso, pagos antiguos sin
+  confirmar).
+- Dashboard en tres tarjetas (resumen del negocio, estado, pendiente) sin
+  duplicar datos que ya viven en Mantenimiento/Catálogo (monedas, modo,
+  sandbox, retirados).
+- Fuera ruido: botón de sincronizar duplicado en Mantenimiento (vive solo
+  en Catálogo), línea de idempotencia del pedido, motivo de suspensión
+  cuando el cliente está activo.
+- Fichas (cliente, pedido en revisión, ticket, reporte) en tarjetas caja;
+  botones de cola con prefijo (🔍/🛟/🚩) para distinguirlas de un vistazo.
+
+**Intacto:** todos los flujos funcionales (precios, catálogo, verificación
+de costos, clientes, alertas, mantenimiento, exportaciones, auditoría),
+controles comerciales y de seguridad. Sin migraciones.
+
+**Pruebas:** 238 passed + 1 skipped (234 + 4 nuevas de v1.6.3: /admin
+directo al dashboard, badge de alertas, bienvenida personal con caja,
+sincronizar sin duplicar).
+
 ## [1.6.2] — 2026-12-01
 
 Rediseño limpio de la interfaz: profesional, moderna y fácil de usar.

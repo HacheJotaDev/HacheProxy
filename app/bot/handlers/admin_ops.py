@@ -26,7 +26,7 @@ from aiogram.types import BufferedInputFile, CallbackQuery
 from app.bot.keyboards import AdminCB, kb, btn
 from app.bot.middlewares import AdminFilter
 from app.bot.states import AdminStates
-from app.bot.utils import STATUS_LABELS, esc, safe_edit
+from app.bot.utils import SEP, STATUS_LABELS, box, esc, safe_edit
 from app.db.models import AbuseReport, Order, SupportTicket, User
 from app.logging_setup import get_logger
 from app.money import fmt_usd
@@ -249,14 +249,15 @@ async def _render_client_view(call: CallbackQuery, bundle, uid: int) -> None:
     if target is None:
         return
     stats = await users_service.user_stats(bundle.session, target)
-    text = (
-        f"<b>👤 Cliente</b>\n\n"
-        f"· Telegram: <code>{target.telegram_id}</code> @{esc(target.username or '')}\n"
-        f"· Estado: <b>{'✅ activo' if target.status == 'active' else '⛔ suspendido'}</b>\n"
-        f"· Motivo suspensión: {esc(target.suspension_reason or '—')}\n"
-        f"· Pedidos: {stats['total_orders']} ({stats['completed_orders']} completados)\n"
-        f"· Total gastado: {fmt_usd(stats['total_spent_cents'])}"
-    )
+    items = [
+        f"Telegram: <code>{target.telegram_id}</code> @{esc(target.username or '')}",
+        f"Estado: {'✅ activo' if target.status == 'active' else '⛔ suspendido'}",
+        f"Pedidos: {stats['total_orders']} ({stats['completed_orders']} completados)",
+        f"Total gastado: {fmt_usd(stats['total_spent_cents'])}",
+    ]
+    if target.status != "active":
+        items.append(f"Motivo: {esc(target.suspension_reason or '—')}")
+    text = box("👤 Cliente", items)
     rows = []
     if target.status == "active":
         rows.append([btn("⛔ Suspender", AdminCB(section="clients", action="suspend", arg=str(uid)).pack())])
@@ -326,16 +327,14 @@ async def incidents_section(call: CallbackQuery, callback_data: AdminCB, bundle,
             await call.answer("No encontrado", show_alert=True)
             return
         target = await bundle.session.get(User, order.user_id)
-        text = (
-            "<b>🔍 Pedido en revisión</b>\n\n"
-            f"· Estado: {STATUS_LABELS.get(order.status, order.status)}\n"
-            f"· Número: <code>{esc(order.number)}</code>\n"
-            f"· Cliente: <code>{target.telegram_id if target else order.user_id}</code>\n"
-            f"· Producto: {esc(order.provider_product_id)} × {order.quantity}\n"
-            f"· Total: {fmt_usd(order.total_cents)} · Costo cotizado: {fmt_usd(order.cost_quote_cents)}\n"
-            f"· Motivo: {esc(order.review_reason or '—')}\n"
-            f"· Idempotencia: <code>{esc(order.idempotency_key or '')}</code>"
-        )
+        text = box("🔍 Pedido en revisión", [
+            f"Estado: {STATUS_LABELS.get(order.status, order.status)}",
+            f"Número: <code>{esc(order.number)}</code>",
+            f"Cliente: <code>{target.telegram_id if target else order.user_id}</code>",
+            f"Producto: {esc(order.provider_product_id)} × {order.quantity}",
+            f"Total: {fmt_usd(order.total_cents)} · Costo: {fmt_usd(order.cost_quote_cents)}",
+            f"Motivo: {esc(order.review_reason or '—')}",
+        ])
         rows = []
         if order.status == "review":
             rows.append([btn("🔁 Reintentar aprovisionamiento", AdminCB(section="incidents", action="retry", arg=str(oid)).pack())])
@@ -368,11 +367,12 @@ async def incidents_section(call: CallbackQuery, callback_data: AdminCB, bundle,
             return
         target = await bundle.session.get(User, ticket.user_id)
         text = (
-            f"<b>🛟 Ticket #{ticket.id}</b> · {esc(ticket.status)}\n\n"
-            f"De: <code>{target.telegram_id if target else ticket.user_id}</code>\n"
-            f"Asunto: <b>{esc(ticket.subject)}</b>\n"
-            "\n"
-            f"{esc(ticket.message[:800])}"
+            box(f"🛟 Ticket #{ticket.id}", [
+                f"Estado: {esc(ticket.status)}",
+                f"De: <code>{target.telegram_id if target else ticket.user_id}</code>",
+                f"Asunto: <b>{esc(ticket.subject)}</b>",
+            ])
+            + f"\n\n{esc(ticket.message[:800])}"
         )
         rows = [[btn("✏️ Responder", AdminCB(section="incidents", action="reply", arg=str(tid)).pack())]]
         if ticket.status != "closed":
@@ -410,11 +410,10 @@ async def incidents_section(call: CallbackQuery, callback_data: AdminCB, bundle,
         if report is None:
             await call.answer("No encontrado", show_alert=True)
             return
-        text = (
-            f"<b>🚨 Reporte de abuso #{report.id}</b> · {esc(report.status)}\n\n"
-            f"· Categoría: {esc(report.category)}\n"
-            f"· Detalles: {esc(report.details[:600])}"
-        )
+        text = box(f"🚩 Reporte de abuso #{report.id}", [
+            f"Estado: {esc(report.status)}",
+            f"Categoría: {esc(report.category)}",
+        ]) + f"\n\n{esc(report.details[:600])}"
         rows = []
         if report.subject_user_id:
             rows.append([btn("⛔ Suspender al implicado",
@@ -482,29 +481,32 @@ async def _render_incidents(call: CallbackQuery, bundle) -> None:
     stale = await bundle.orders.stale_awaiting_payment(older_than_hours=2, limit=10)
     tickets = await support_service.open_tickets(bundle.session, limit=5)
     reports = await abuse_service.open_reports(bundle.session, limit=5)
-    lines = ["<b>🚨 Alertas</b>", ""]
+    # v1.6.3: tarjeta-resumen de las cuatro colas; el prefijo del botón
+    # distingue la cola de un vistazo.
+    lines = box("🚨 Alertas", [
+        f"Pedidos en revisión: {len(reviews)}",
+        f"Tickets abiertos: {len(tickets)}",
+        f"Reportes de abuso: {len(reports)}",
+        f"Pagos antiguos sin confirmar: {len(stale)}",
+    ])
     rows = []
-    lines.append(f"<b>Pedidos en revisión</b> · {len(reviews)}")
     for o in reviews:
-        rows.append([btn(f"Ver pedido {esc(o.number)}", AdminCB(section="incidents", action="order", arg=str(o.id)).pack())])
-    lines.append(f"<b>Tickets abiertos</b> · {len(tickets)}")
+        rows.append([btn(f"🔍 Pedido {esc(o.number)}", AdminCB(section="incidents", action="order", arg=str(o.id)).pack())])
     for t in tickets:
-        rows.append([btn(f"Ticket #{t.id} · {esc(t.subject[:24])}", AdminCB(section="incidents", action="ticket", arg=str(t.id)).pack())])
-    lines.append(f"<b>Reportes de abuso</b> · {len(reports)}")
+        rows.append([btn(f"🛟 Ticket #{t.id} · {esc(t.subject[:24])}", AdminCB(section="incidents", action="ticket", arg=str(t.id)).pack())])
     for r in reports:
-        rows.append([btn(f"Reporte #{r.id} ({esc(r.category)})", AdminCB(section="incidents", action="abuse", arg=str(r.id)).pack())])
+        rows.append([btn(f"🚩 Reporte #{r.id} ({esc(r.category)})", AdminCB(section="incidents", action="abuse", arg=str(r.id)).pack())])
     # v1.4.0: pedidos antiguos pendientes de pago (residuales de pruebas):
     # nunca se tocan pagos válidos — solo awaiting_payment sin pago verificado.
-    lines.append(f"<b>Awaiting_payment antiguos</b> · {len(stale)}")
     for o in stale:
         rows.append([btn(
             f"🧹 Cancelar obsoleto {esc(o.number)}",
             AdminCB(section="incidents", action="cancel_obsolete", arg=str(o.id)).pack(),
         )])
     if not (reviews or tickets or reports or stale):
-        lines.append("\n✅ Todo en orden.")
+        lines += "\n\n✅ Todo en orden."
     rows.append([btn("‹ Panel", AdminCB(section="dash").pack())])
-    await safe_edit(call.message, "\n".join(lines), kb(rows))
+    await safe_edit(call.message, lines, kb(rows))
 
 
 # ---------------------------------------------------------------- mantenimiento
@@ -705,27 +707,27 @@ async def _render_maintenance(call: CallbackQuery, bundle) -> None:
         else f"{fmt_usd(balance) if balance is not None else '—'} (comercial)"
     )
     counts = await bundle.catalog.counts()
+    # v1.6.3: tarjeta única; la sincronización del catálogo vive SOLO en
+    # Catálogo (antes estaba duplicada aquí).
     text = (
-        "<b>🔧 Mantenimiento</b>\n\n"
-        "<b>Comercio</b>\n"
-        f"· Aprovisionamiento real (LIVE_ORDERS): <b>{'✅ ON' if live else '⛔ OFF'}</b>\n"
-        "\n<b>Proveedor</b>\n"
-        f"· Balance: {balance_label}\n"
-        f"· Umbral de alerta: {fmt_usd(threshold)}\n"
-        f"· Modo proveedor: <b>{'SIMULADO (catálogo DEMO — no apto para venta real)' if mock_provider else 'live (comercial)'}</b>\n"
-        f"· Productos: {counts['available']} disponibles · {counts['enabled']} a la venta · "
-        f"{counts['pending_cost']} con precio pendiente de verificar · {counts['retired']} retirados"
-        "\n\n<b>Pasarela</b>\n"
-        f"· Entorno NOWPayments: <b>{esc(bundle.settings.nowpayments_environment)}</b>"
-        f" ({esc(bundle.settings.nowpayments_base_url)})\n"
-        f"· Tolerancia de precio: {bundle.settings.price_drift_tolerance_percent}%"
+        box("🔧 Mantenimiento", [
+            f"Aprovisionamiento real (LIVE_ORDERS): {'✅ ON' if live else '⛔ OFF'}",
+            f"Balance: {balance_label}",
+            f"Umbral de alerta: {fmt_usd(threshold)}",
+            f"Modo proveedor: {'SIMULADO (catálogo DEMO — no apto para venta real)' if mock_provider else 'live (comercial)'}",
+            f"Productos: {counts['available']} disponibles · {counts['enabled']} a la venta · "
+            f"{counts['pending_cost']} por verificar · {counts['retired']} retirados",
+        ])
+        + f"\n\n{SEP}\n\n"
+        f"Pasarela NOWPayments: <b>{esc(bundle.settings.nowpayments_environment)}</b> "
+        f"({esc(bundle.settings.nowpayments_base_url)}) · "
+        f"Tolerancia de precio: {bundle.settings.price_drift_tolerance_percent}%"
     )
     rows = [
         [btn("🔁 Aprovisionamiento: " + ("ON → OFF" if live else "OFF → ON"),
              AdminCB(section="maintenance", action="toggle_live").pack())],
         [btn("🔐 Probar credenciales", AdminCB(section="maintenance", action="test_auth").pack())],
-        [btn("💱 Monedas", AdminCB(section="maintenance", action="coins").pack()),
-         btn("🔄 Sincronizar catálogo", AdminCB(section="maintenance", action="sync_catalog").pack())],
+        [btn("💱 Monedas", AdminCB(section="maintenance", action="coins").pack())],
         [btn("💵 Balance manual", AdminCB(section="maintenance", action="set_balance").pack()),
          btn("🔔 Umbral saldo", AdminCB(section="maintenance", action="set_min_balance").pack())],
         [btn("‹ Panel", AdminCB(section="dash").pack())],

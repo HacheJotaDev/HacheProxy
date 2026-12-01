@@ -27,19 +27,17 @@ async def test_panel_principal_y_todas_las_secciones(env, monkeypatch):
     # El menú del admin muestra la entrada del panel
     assert admin.has_button("Panel de administración")
     await admin.send("/admin")
-    assert "Panel de administración" in admin.text()
 
-    # Dashboard con KPIs
-    await admin.press("Dashboard")
+    # v1.6.3: /admin abre directamente el dashboard (sin pantalla-título)
     assert "Dashboard" in admin.text()
     assert "Ingresos" in admin.text()
-    assert "Proveedor" in admin.text()
+    assert "Saldo proveedor" in admin.text()
 
-    # Precios: vista y alternancia de comisiones (el dashboard ya ofrece el panel)
+    # Precios: vista y alternancia de comisiones (todas las secciones a un clic)
     await admin.press("Precios")
-    assert "Precios y recargos" in admin.text()
+    assert "Recargo global" in admin.text()
     await admin.press("Incluir comisiones")
-    assert "Precios y recargos" in admin.text()
+    assert "Recargo global" in admin.text()
 
     # Catálogo: vista + alternar un producto
     await admin.press("Panel")
@@ -190,12 +188,12 @@ async def test_admin_incidencias_pedidos_tickets_y_abuso(env, monkeypatch):
     await admin.press("Alertas")
 
     # Un pedido en revisión, un ticket y un reporte de abuso
-    assert "Pedidos en revisión · 1" in admin.text()
-    assert "Tickets abiertos · 1" in admin.text()
-    assert "Reportes de abuso · 1" in admin.text()
+    assert "Pedidos en revisión: 1" in admin.text()
+    assert "Tickets abiertos: 1" in admin.text()
+    assert "Reportes de abuso: 1" in admin.text()
 
     # Detalle del pedido en revisión, con acciones críticas en filas distintas
-    await admin.press("Ver pedido")
+    await admin.press("Pedido")
     assert "Pedido en revisión" in admin.text()
     rows = (admin.screen or {}).get("reply_markup", {}).get("inline_keyboard", [])
 
@@ -226,7 +224,7 @@ async def test_admin_incidencias_pedidos_tickets_y_abuso(env, monkeypatch):
     # Abuso: ver y resolver
     await admin.press("Volver al panel")
     await admin.press("Alertas")
-    assert "Reportes de abuso · 1" in admin.text()
+    assert "Reportes de abuso: 1" in admin.text()
     await admin.press("Reporte")
     assert "Reporte de abuso" in admin.text()
     await admin.press("Resolver")
@@ -304,7 +302,6 @@ async def test_admin_ve_pedidos_y_clientes_con_datos(env, monkeypatch):
     admin = await make_client(env, monkeypatch, ADMIN_TG)
     await admin.start()
     await admin.send("/admin")
-    await admin.press("Dashboard")
     assert "completed: 1" in admin.text()
 
     await admin.press("Clientes")
