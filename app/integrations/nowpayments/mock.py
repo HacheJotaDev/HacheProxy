@@ -71,7 +71,6 @@ class MockNowPaymentsClient:
         success_url: str | None = None,
         cancel_url: str | None = None,
         pay_currency: str | None = None,
-        fixed_rate: bool = True,
     ) -> NpInvoice:
         iid = f"mock_inv_{uuid.uuid4().hex[:12]}"
         pid = None if self.defer_invoice_payment else f"mock_pay_{uuid.uuid4().hex[:12]}"
@@ -118,7 +117,6 @@ class MockNowPaymentsClient:
         order_id: str,
         order_description: str | None = None,
         ipn_callback_url: str | None = None,
-        fixed_rate: bool = True,
     ) -> NpPayment:
         """POST /payment — pago directo (v1.2.0): devuelve payment_id + pay_address.
 

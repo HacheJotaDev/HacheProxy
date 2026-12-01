@@ -84,13 +84,18 @@ class NowPaymentsClient:
         success_url: str | None = None,
         cancel_url: str | None = None,
         pay_currency: str | None = None,
-        fixed_rate: bool = True,
     ) -> NpInvoice:
+        """POST /v1/invoice — SOLO campos oficiales (v1.6.1).
+
+        La API real respondía 400 «fixed_rate is not allowed»: ese campo NO
+        existe en Create Invoice (la documentación oficial define
+        `is_fixed_rate`/`is_fee_paid_by_user`, no aplicados aquí: congelan la
+        tasa solo 10 minutos y la moneda se elige en la página alojada).
+        """
         body: dict = {
             "price_amount": float(price_amount),
             "price_currency": price_currency,
             "order_id": order_id,
-            "fixed_rate": fixed_rate,
         }
         if pay_currency:
             body["pay_currency"] = pay_currency
@@ -130,22 +135,20 @@ class NowPaymentsClient:
         order_id: str,
         order_description: str | None = None,
         ipn_callback_url: str | None = None,
-        fixed_rate: bool = True,
     ) -> NpPayment:
-        """POST /payment — pago directo (endpoint oficial).
+        """POST /payment — pago directo (endpoint oficial; sin uso desde
+        v1.6.0: la factura alojada es el único formato de pago).
 
         A diferencia de la factura alojada, la respuesta incluye payment_id y
         pay_address: el pago se puede verificar por consulta (GET /payment/{id})
-        SIN webhooks. Es el flujo usado cuando no hay PUBLIC_BASE_URL (sin
-        dominio público no hay IPN, y sin IPN una factura alojada nunca revela
-        su payment_id).
+        SIN webhooks. v1.6.1: tampoco aquí se envía «fixed_rate» — no es un
+        campo documentado de Create Payment.
         """
         body: dict = {
             "price_amount": float(price_amount),
             "price_currency": price_currency,
             "pay_currency": pay_currency,
             "order_id": order_id,
-            "fixed_rate": fixed_rate,
         }
         if order_description:
             body["order_description"] = order_description[:1024]

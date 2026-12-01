@@ -546,7 +546,7 @@ class OrderService:
         if user:
             await self.notifier.user_message(
                 user.telegram_id,
-                f"✅ Tu pedido <b>{order.number}</b> está completado. "
+                f"✅ Tu pedido {order.number} está completado. "
                 "Revisa «Mis proxies» para usar tus proxies.",
             )
         await self.notifier.admin_alert(f"📦 Pedido {order.number} completado (costo {fmt_usd(charge)}).")
@@ -657,7 +657,7 @@ class OrderService:
             user.total_spent_cents = max(0, (user.total_spent_cents or 0) - order.total_cents)
             await self.notifier.user_message(
                 user.telegram_id,
-                f"↩️ Tu pedido <b>{order.number}</b> fue reembolsado. El proceso de devolución del pago "
+                f"↩️ Tu pedido {order.number} fue reembolsado. El proceso de devolución del pago "
                 "se coordina con soporte.",
             )
         await audit.log(

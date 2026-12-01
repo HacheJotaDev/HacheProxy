@@ -1,8 +1,11 @@
 """Notificaciones: alertas a administradores y mensajes a clientes.
 
 NullNotifier: no-op (y colecciona en memoria para pruebas).
-TelegramNotifier: envía con aiogram, tragándose errores de red para no romper
-el flujo financiero por un fallo de Telegram (se registra en el log).
+TelegramNotifier: envía con aiogram SIN parse_mode (TEXTO PLANO, v1.6.1):
+los textos del notificador no llevan etiquetas HTML (una etiqueta sin
+renderizar se ve literalmente y, con parse_mode=HTML, un «<» sin escapar en
+un error haría fallar el envío y perder la alerta). Se tragan los errores
+de red para no romper el flujo financiero por un fallo de Telegram.
 """
 
 from __future__ import annotations

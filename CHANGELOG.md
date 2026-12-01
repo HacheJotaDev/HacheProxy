@@ -2,6 +2,48 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.6.1] — 2026-12-01
+
+BUG de factura NOWPayments: HTTP 400 real en producción al crear la
+factura («fixed_rate is not allowed»).
+
+**Causa raíz (contrastado con la documentación oficial de Create Invoice):**
+el cuerpo de POST /v1/invoice enviaba el campo `fixed_rate`, que NO existe
+en ese endpoint. Los campos oficiales son: `price_amount` (requerido),
+`price_currency` (requerido), `pay_currency` (opcional), `ipn_callback_url`
+(opcional), `order_id`, `order_description`, `success_url`, `cancel_url`,
+`partially_paid_url`, `is_fixed_rate`, `is_fee_paid_by_user` (todos
+opcionales). Tampoco se envía `is_fixed_rate` deliberadamente: su tasa
+congelada vence a los 10 minutos y la criptomoneda aquí se elige en la
+página de la factura. Mismo defecto latente corregido en `create_payment`
+(POST /v1/payment tampoco documenta `fixed_rate`).
+
+**Correcciones:**
+- Cuerpo de Create Invoice con SOLO campos oficiales (sin `fixed_rate`):
+  sin 400; los opcionales no configurados no viajan (la API real rechaza
+  valores vacíos).
+- Notificador: envía TEXTO PLANO. Las 5 notificaciones que llevaban `<b>`
+  (alerta de factura rechazada, pago en estado intermedio, pago parcial,
+  pedido completado, reembolso) mostraban las etiquetas literalmente; el
+  contrato «sin HTML» queda documentado en el notificador y blindado con
+  un escaneo estático en la suite.
+- HTTP 4xx de la pasarela = SOLICITUD inválida (nueva `PaymentRequestError`),
+  no «pasarela no disponible»: el cliente recibe «🚫 La pasarela de pagos
+  rechazó la solicitud de pago…» y el administrador la causa exacta
+  («HTTP 400 … fixed_rate is not allowed»). 401/403 (autenticación) y
+  caídas de red/5xx conservan sus mensajes existentes.
+- Pruebas de regresión (4 nuevas, sin cobros reales — transporte mock sobre
+  el cliente REAL, sin red): reproducción exacta del HTTP 400 observado +
+  contrato del cuerpo (solo campos oficiales, sin `fixed_rate`, sin
+  `pay_currency`), opcionales omitidos sin viajar, flujo completo con el
+  400 (mensaje de solicitud inválida ≠ pasarela caída, alerta admin con
+  causa exacta y sin `<b>`, pedido cancelado y nada cobrado) y escaneo
+  estático de notificaciones sin HTML.
+- Diseño de factura alojada de v1.6.0, controles comerciales, gates de
+  pre-activación, saldo del proveedor y revisión administrativa intactos.
+  Sin migraciones.
+- Suite: **229 passed + 1 skipped** (225 existentes + 4 nuevas).
+
 ## [1.6.0] — 2026-12-01
 
 Experiencia de pago con un solo formato: FACTURA ALOJADA de NOWPayments.

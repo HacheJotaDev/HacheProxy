@@ -49,6 +49,7 @@ from app.services.pricing import BelowMinProfit, PricingError
 from app.services.payments import (
     PaymentAuthError,
     PaymentError,
+    PaymentRequestError,
     PaymentsDisabledError,
     ProviderBalanceError,
 )
@@ -468,6 +469,19 @@ async def _create_order_and_invoice(
         await safe_edit(call.message, texts.PROVIDER_UNAVAILABLE, reply_markup=back_home())
         await call.answer()
         return
+    except PaymentRequestError as exc:
+        # v1.6.1: 4xx de la pasarela = SOLICITUD inválida (p. ej. un campo no
+        # admitido), no una caída: mensaje preciso al cliente (nada de
+        # «pasarela no disponible») y causa exacta al admin.
+        logger.warning("Factura rechazada por solicitud inválida: %s", exc)
+        await _abort_order_after_invoice_failure(
+            bundle, order, user,
+            admin_detail=f"SOLICITUD inválida (HTTP {exc.status_code}) al crear la factura: {exc}",
+        )
+        await state.clear()
+        await safe_edit(call.message, texts.PAYMENT_REQUEST_INVALID, reply_markup=back_home())
+        await call.answer()
+        return
     except PaymentError as exc:
         # v1.1.1: cualquier otro rechazo de la pasarela sigue la misma regla:
         # ningún pedido queda en awaiting_payment sin factura.
@@ -523,10 +537,12 @@ async def _abort_order_after_invoice_failure(bundle, order, user, admin_detail: 
         actor_type="system", entity_type="order", entity_id=order.id,
         data={"cancelled": bool(cancelled)},
     )
-    detail = esc(admin_detail[:500])
+    # v1.6.1: el notificador envía TEXTO PLANO (sin parse_mode): las
+    # etiquetas HTML se verían literalmente. Sin <b>, sin esc() de HTML.
+    detail = admin_detail[:500]
     await bundle.notifier.admin_alert(
-        f"⚠️ Factura rechazada por NOWPayments en el pedido <b>{esc(order.number)}</b> "
-        f"de @{esc(user.username or user.telegram_id)}.\n"
+        f"⚠️ Factura rechazada por NOWPayments en el pedido {order.number} "
+        f"de @{user.username or user.telegram_id}.\n"
         f"{detail}\n"
         "El pedido quedó cancelado y el cliente fue informado; nada se ha cobrado."
     )

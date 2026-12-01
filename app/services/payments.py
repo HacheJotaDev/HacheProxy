@@ -45,6 +45,17 @@ class PaymentError(Exception):
     pass
 
 
+class PaymentRequestError(PaymentError):
+    """v1.6.1: la pasarela rechazó la SOLICITUD (HTTP 4xx: cuerpo inválido,
+    p. ej. un campo no admitido). No es una caída: el cliente recibe un
+    mensaje distinto de «pasarela no disponible» y el admin la causa exacta.
+    """
+
+    def __init__(self, message: str, status_code: int | None = None):
+        self.status_code = status_code
+        super().__init__(message)
+
+
 class PaymentAuthError(PaymentError):
     """La pasarela rechazó la autenticación (HTTP 401/403).
 
@@ -437,7 +448,8 @@ class PaymentService:
                 ipn_callback_url=self.settings.ipn_callback_url or None,
                 success_url=self.settings.public_base_url or None,
                 cancel_url=self.settings.public_base_url or None,
-                fixed_rate=True,
+                # v1.6.1: SOLO campos oficiales de Create Invoice. Nada de
+                # «fixed_rate» (400 real «fixed_rate is not allowed»).
             )
         except NpError as exc:
             if exc.status_code in (401, 403):
@@ -451,6 +463,13 @@ class PaymentService:
                     "Comprueba que la clave API pertenezca a este entorno.",
                     status_code=exc.status_code,
                     environment=self._environment_label(),
+                ) from exc
+            if exc.status_code is not None and 400 <= exc.status_code < 500:
+                # v1.6.1: 4xx = SOLICITUD inválida (p. ej. campo no admitido
+                # como «fixed_rate is not allowed»), no «pasarela caída».
+                raise PaymentRequestError(
+                    f"NOWPayments rechazó la solicitud de factura (HTTP {exc.status_code}): {exc}",
+                    status_code=exc.status_code,
                 ) from exc
             raise PaymentError(f"NOWPayments rechazó la factura: {exc}") from exc
 
@@ -704,7 +723,7 @@ class PaymentService:
             await self.orders.cancel_pending(order, f"Pago {status}.", actor="system")
             await self.notifier.user_message(
                 await get_user_telegram_id(self.session, order.user_id),
-                f"ℹ️ El pago del pedido <b>{order.number}</b> quedó en estado «{status}». "
+                f"ℹ️ El pago del pedido {order.number} quedó en estado «{status}». "
                 "Puedes generar una nueva factura desde el catálogo.",
             )
         return {"outcome": "cancelled", "status": status}
@@ -728,7 +747,7 @@ class PaymentService:
         )
         await self.notifier.user_message(
             await get_user_telegram_id(self.session, order.user_id),
-            f"⚠️ El pago del pedido <b>{order.number}</b> llegó incompleto "
+            f"⚠️ El pago del pedido {order.number} llegó incompleto "
             f"({fmt_usd(received)} de {fmt_usd(payment.price_amount_usd_cents)}). "
             "Está en revisión; soporte te contactará.",
         )

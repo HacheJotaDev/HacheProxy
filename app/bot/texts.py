@@ -115,6 +115,14 @@ ERROR_GENERIC = (
     "registrado y el equipo fue notificado. Inténtalo de nuevo en unos minutos."
 )
 
+# v1.6.1: la pasarela rechazó la SOLICITUD (HTTP 4xx, p. ej. un campo no
+# admitido). Distinto de una caída: nada de «pasarela no disponible» aquí.
+PAYMENT_REQUEST_INVALID = (
+    "🚫 La pasarela de pagos rechazó la solicitud de pago.\n\n"
+    "El pedido quedó cancelado y no se ha cobrado nada. El administrador "
+    "fue avisado con la causa exacta; inténtalo de nuevo más tarde."
+)
+
 # v1.1.1: la pasarela rechazó la factura (p. ej. HTTP 403 por credenciales o
 # entorno). Al cliente se le explica QUÉ pasó y en qué estado queda su pedido,
 # sin detalles técnicos ni credenciales; el diagnóstico completo va al admin.
