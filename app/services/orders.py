@@ -14,6 +14,7 @@ Reglas de seguridad:
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -23,11 +24,17 @@ from sqlalchemy import func, select, update
 from app.config import Settings
 from app.db.models import Order, Payment, Product, User
 from app.integrations.hproxy import (
+    CreditAlreadyApplied,
+    CustomerCreditInsufficient,
     HProxyError,
     InsufficientResellerBalance,
     ProductUnavailable,
+    ProviderAuthError,
+    ProviderOrderResult,
     ProviderPriceChanged,
     ProviderQuote,
+    RateLimitedError,
+    RevokeExceedsCredit,
 )
 from app.logging_setup import get_logger
 from app.money import fmt_usd
@@ -39,6 +46,10 @@ from app.services.pricing import PricingService
 from app.services.settings_service import SettingsService
 
 logger = get_logger(__name__)
+
+# v1.6.10 (BUG-03): reasignaciones de precio permitidas por intento de
+# aprovisionamiento (reintentos LIMITADOS tras un 409 price_changed).
+MAX_PRICE_CORRECTIONS = 2
 
 
 class OrderError(Exception):
@@ -364,22 +375,38 @@ class OrderService:
     # ---------------------------------------------------------------- aprovisionamiento
 
     async def run_provisioning(self, order: Order) -> None:
-        """paid → provisioning → completed | review. Nunca repite a ciegas."""
+        """paid → provisioning → completed | review. Nunca repite a ciegas.
+
+        v1.6.10 (ciclo comercial oficial HProxy, BUG-01..BUG-07):
+        1) COSTE: cotización SIN cabecera → yourCostCents (nuestro balance).
+           Puerta de deriva vs el costo cotizado en la venta (sin tocar el
+           precio histórico del pedido).
+        2) IMPORTE COMERCIAL: cotización CON la cabecera del cliente →
+           amountCents (lo que la orden debita del CRÉDITO del cliente a
+           nuestros precios de panel). ESE es el `expected_amount_cents`
+           oficial de POST /orders — jamás el precio de venta del bot ni el
+           coste (el incidente v1.6.9 envió 100c de venta y el total real
+           era 50c → 409 price_changed).
+        3) CRÉDITO: se abona SOLO EL FALTANTE (amountCents − crédito actual
+           leído de GET /customer) con request_id ESTABLE `grant-{number}`:
+           idempotente oficialmente (409 already_applied = ya aplicado).
+           Así la diferencia venta−comercial jamás genera crédito
+           reutilizable no previsto (BUG-04).
+        4) ORDEN: POST /orders con Idempotency-Key estable (order.number) y
+           expected_amount_cents = amountCents cotizado. price_changed →
+           re-cotización autoritativa + revalidación de política + reintento
+           LIMITADO solo si el nuevo importe es compatible con lo pagado.
+        """
         user = await self.session.get(User, order.user_id)
         if not await self._transition(order.id, "paid", "provisioning"):
             return
         order.status = "provisioning"
 
-        # 1) Costo vigente vs cotizado (tolerancia configurable; 0 = cualquier subida detiene).
-        #    Se consulta SIEMPRE al proveedor (mock o live): así la deriva de precio se
-        #    detecta también en desarrollo.
-        #    v1.2.0: SIN X-Reseller-Customer-Id. La spec oficial es explícita:
-        #    «a price quote for a customer uses YOUR retail price list» — con la
-        #    cabecera se devuelve NUESTRO precio minorista, no el costo acordado
-        #    del socio. El cargo real a NUESTRO monedero es el costo acordado
-        #    (chargeCents de la orden), y contra eso se mide la deriva.
+        # ── 1) Costo vigente (yourCostCents, SIN cabecera) y política ──
+        #    Se consulta SIEMPRE al proveedor (mock o live): la deriva de
+        #    precio se detecta también en desarrollo.
         try:
-            live_quote = await self.hproxy.quote_price(
+            cost_quote = await self.hproxy.quote_price(
                 order.provider_product_id, order.quantity,
                 country=order.country, period_days=order.period_days,
             )
@@ -387,12 +414,7 @@ class OrderService:
             await self._to_review(order, f"No se pudo verificar el costo vigente: {exc}")
             return
         product_row = await self.catalog.get(order.product_id)
-        if live_quote is not None:
-            cost_now = int(live_quote.total_cents)
-        elif product_row is not None:
-            cost_now = int(product_row.cost_cents) * order.quantity
-        else:
-            cost_now = int(order.cost_quote_cents)
+        cost_now = int(cost_quote.total_cents)
         tolerance = self.settings.price_drift_tolerance_percent
         allowed = int(Decimal(order.cost_quote_cents) * (Decimal(1) + tolerance / Decimal(100)))
         if cost_now > allowed:
@@ -402,80 +424,399 @@ class OrderService:
                 f"({fmt_usd(allowed)}; cotizado {fmt_usd(order.cost_quote_cents)}).",
             )
             await self.notifier.admin_alert(
-                f"⚠️ Pedido {order.number} detenido por cambio de precio: cotizado "
-                f"{fmt_usd(order.cost_quote_cents)}, vigente {fmt_usd(cost_now)}."
+                f"⚠️ Pedido {order.number} detenido por cambio de precio del PROVEEDOR: cotizado "
+                f"{fmt_usd(order.cost_quote_cents)}, vigente {fmt_usd(cost_now)}. "
+                "El pago del cliente está seguro; revisa el nuevo costo y reintenta."
+            )
+            return
+
+        # ── 2) Importe comercial autoritativo (amountCents CON cabecera) ──
+        amount_quote = await self._order_amount_quote(order, user)
+        if amount_quote is None:
+            await self._to_review(
+                order,
+                "No se pudo cotizar el importe comercial (amountCents) con la cabecera del "
+                "cliente; no se envía expected_amount_cents sin fuente autoritativa.",
+            )
+            return
+        amount_now = int(amount_quote.order_amount_cents or amount_quote.total_cents)
+
+        # ── Política comercial: compatibilidad importe↔pago + margen ──
+        incompatible = await self._commercial_policy_check(order, amount_now, cost_now, product_row)
+        if incompatible:
+            await self._to_review(order, incompatible)
+            await self.notifier.admin_alert(
+                f"⚠️ Pedido {order.number} requiere revisión comercial: {incompatible}"
             )
             return
 
         customer_id = self.reseller_customer_id(user)
 
-        # 2) Abonar crédito del cliente final (espejo de lo que nos pagó) — idempotente
-        try:
-            await self.hproxy.grant_customer_credit(
-                order.total_cents, request_id=f"grant-{order.number}",
-                reseller_customer_id=customer_id, note=f"HJ order {order.number}",
-            )
-        except HProxyError as exc:
-            await self._to_review(order, f"Fallo abonando crédito del cliente en el proveedor: {exc}")
-            return
-        await self._record_provider_txn(
-            kind="credit_grant", external_ref=f"grant-{order.number}", order=order,
-            amount_cents=order.total_cents, user_id=user.id,
-            description="Crédito cliente final (espejo del pago recibido)",
-        )
+        # ── 3) Crédito del cliente: SOLO el faltante, request_id estable ──
+        granted = await self._grant_credit_for_order(order, user, customer_id, amount_now)
+        if granted is None:
+            return  # ya quedó en revisión dentro del helper
 
-        # 3) Crear la orden en el proveedor con Idempotency-Key estable
-        try:
-            result = await self.hproxy.create_order(
-                product_id=order.provider_product_id,
-                quantity=order.quantity,
-                idempotency_key=order.idempotency_key or order.number,
-                reseller_customer_id=customer_id,
-                country=order.country,
-                period_days=order.period_days,
-                expected_amount_cents=order.total_cents,
-            )
-        except InsufficientResellerBalance:
-            await self._to_review(order, "Saldo del proveedor insuficiente (402 reseller_balance_insufficient).")
-            await self.notifier.admin_alert(
-                f"🚨 Pedido {order.number} detenido: SALDO DEL PROVEEDOR INSUFICIENTE. Recarga el balance."
-            )
-            return
-        except ProviderPriceChanged as exc:
-            # 409 price_changed: el costo se movió y NO se cobró nada (spec).
-            await self._to_review(order, f"El costo cambió y no se cobró nada: {exc}")
-            await self.notifier.admin_alert(
-                f"⚠️ Pedido {order.number} detenido por cambio de precio del proveedor "
-                "(nada se cobró). Vuelve a cotizar y reintenta."
-            )
-            return
-        except ProductUnavailable as exc:
-            await self._to_review(order, f"Producto no disponible en el proveedor: {exc}")
-            await self.notifier.admin_alert(
-                f"⚠️ Pedido {order.number}: el producto ya no está disponible en el proveedor."
-            )
-            return
-        except HProxyError as exc:
-            await self._to_review(
-                order, f"Error del proveedor al crear la orden (resultado no confirmado): {exc}"
-            )
-            await self.notifier.admin_alert(
-                f"🚨 Pedido {order.number}: error de proveedor en aprovisionamiento: {exc}"
-            )
-            return
+        # ── 4) Orden en el proveedor (price_changed limitado, clave estable) ──
+        result, cost_charged = await self._create_provider_order(
+            order, user, customer_id, amount_now
+        )
+        if result is None:
+            return  # ya quedó en revisión dentro del helper
 
         order.provider_order_id = result.order_id
         order.provider_status = result.status
+        order.provider_amount_cents = int(
+            result.amount_cents if result.amount_cents is not None else amount_now
+        )
+        order.provider_cost_cents = int(cost_charged)
         await self.session.flush()
         await audit.log(
             self.session, "order.provisioning_started",
             actor_type="system", entity_type="order", entity_id=order.id,
-            data={"provider_order_id": result.order_id, "provider_status": result.status},
+            data={
+                "provider_order_id": result.order_id, "provider_status": result.status,
+                "provider_amount_cents": order.provider_amount_cents,
+                "provider_cost_cents": order.provider_cost_cents,
+                "idempotency_key": order.idempotency_key,
+            },
         )
 
         if result.status == "completed":
-            await self.finalize_delivery(order, charge_cents=result.total_cents)
+            await self.finalize_delivery(order, cost_cents=order.provider_cost_cents)
         # Si aún no está completed, el conciliador hace polling de GET /orders/{id}.
+
+    async def _order_amount_quote(self, order: Order, user: User) -> ProviderQuote | None:
+        """Cotización CON la cabecera del cliente: fuente del amountCents.
+
+        La orden corre COMO el cliente (X-Reseller-Customer-Id) y debita SU
+        crédito a nuestros precios de panel: el expected_amount_cents oficial
+        es el amountCents de ESTA cotización. Nunca el coste ni el precio de
+        venta propio del bot (BUG-01).
+        """
+        try:
+            return await self.hproxy.quote_price(
+                order.provider_product_id, order.quantity,
+                country=order.country, period_days=order.period_days,
+                reseller_customer_id=self.reseller_customer_id(user),
+            )
+        except HProxyError as exc:
+            logger.warning("Cotización de importe falló para %s: %s", order.number, exc)
+            return None
+
+    async def _commercial_policy_check(
+        self, order: Order, amount_now: int, cost_now: int, product_row: Product | None
+    ) -> str | None:
+        """Revalida la política comercial ante el importe/coste vigentes.
+
+        Devuelve None si todo cumple, o el motivo de revisión:
+        - El importe comercial NO puede superar lo que el cliente ya pagó:
+          no se le exige otro pago ni se le abona crédito que no pagó.
+        - Margen: profit = venta − coste; con precio directo del dueño se
+          revisa solo si el coste supera la venta (venta bajo coste);
+          sin override aplica el mínimo de beneficio configurado.
+        """
+        if amount_now > order.total_cents:
+            return (
+                f"Importe comercial vigente {fmt_usd(amount_now)} SUPERIOR a lo pagado por el "
+                f"cliente ({fmt_usd(order.total_cents)}). No se exige otro pago ni se abona "
+                "crédito no pagado: revisión humana obligatoria."
+            )
+        profit_now = order.total_cents - cost_now
+        has_direct_price = bool(product_row is not None and product_row.price_override_cents is not None)
+        if has_direct_price:
+            if profit_now < 0:
+                return (
+                    f"Coste vigente {fmt_usd(cost_now)} SUPERIOR al precio de venta "
+                    f"{fmt_usd(order.total_cents)} (venta bajo coste). Revisión humana."
+                )
+            return None
+        min_profit = await self.svc.get_min_profit_cents()
+        if profit_now < min_profit:
+            return (
+                f"Beneficio vigente {fmt_usd(profit_now)} por debajo del mínimo "
+                f"{fmt_usd(min_profit)} (coste {fmt_usd(cost_now)}, venta "
+                f"{fmt_usd(order.total_cents)}). Revisión de la política comercial."
+            )
+        return None
+
+    async def _grant_credit_for_order(
+        self, order: Order, user: User, customer_id: str, amount_needed: int,
+        *, request_suffix: str = "",
+    ) -> bool:
+        """Abona al cliente final SOLO el faltante para esta orden (BUG-04).
+
+        - Lee GET /customer (creditCents, mecanismo documentado). Un saldo
+          coincidente NO prueba un movimiento aplicado: la prueba del
+          movimiento es el request_id — pero para CALCULAR el faltante la
+          lectura documentada es la fuente correcta.
+        - request_id ESTABLE `grant-{number}` (con sufijo versionado en las
+          correcciones de price_changed: cada movimiento es una intención
+          distinta; JAMÁS se reutiliza con otro importe un request_id ya
+          aplicado ni se genera uno nuevo para REPETIR el mismo intento).
+        - already_applied (409 oficial) se reconoce AQUÍ TAMBIÉN además de en
+          el cliente: si el movimiento de esta intención ya se aplicó
+          (respuesta perdida, reinicio, reintento), continúa como éxito.
+        - El residual histórico (p. ej. el grant de 100c del incidente
+          v1.6.9) NO se revoca automáticamente: queda documentado y visible.
+        """
+        credit_before: int | None = None
+        try:
+            customer = await self.hproxy.get_customer(customer_id)
+            credit_before = customer.credit_cents
+        except HProxyError as exc:
+            # La lectura es diagnóstico, no una puerta: el grant es
+            # idempotente por request_id, así que continuar es seguro.
+            logger.warning(
+                "GET /customer falló para %s (%s): se abona el faltante completo", order.number, exc
+            )
+        if credit_before is not None and credit_before >= amount_needed:
+            await audit.log(
+                self.session, "provider.credit_skipped_residual",
+                actor_type="system", entity_type="order", entity_id=order.id,
+                data={
+                    "number": order.number, "customer": customer_id,
+                    "credit_before": int(credit_before), "amount_needed": int(amount_needed),
+                    "note": "Crédito previo (respaldado por pagos reales) cubre el importe comercial",
+                },
+            )
+            return True
+        grant_amount = amount_needed if credit_before is None else max(0, amount_needed - int(credit_before))
+        if grant_amount <= 0:
+            return True
+        request_id = f"grant-{order.number}{request_suffix}"
+        already = False
+        try:
+            result = await self.hproxy.grant_customer_credit(
+                grant_amount, request_id=request_id,
+                reseller_customer_id=customer_id,
+                note=f"HJ order {order.number}",
+            )
+            already = bool(isinstance(result, dict) and result.get("already_applied"))
+        except CreditAlreadyApplied as exc:
+            # Defensa en profundidad (el cliente real ya lo convierte): si el
+            # request_id de ESTA intención ya está aplicado, es éxito
+            # idempotente — nunca un fallo y nunca un request_id nuevo.
+            already = True
+        except ProviderAuthError as exc:
+            await self._to_review(
+                order, f"Crédito del cliente NO abonado (clave/cuenta del proveedor): {exc}"
+            )
+            await self.notifier.admin_alert(
+                f"🚨 Pedido {order.number}: problema de AUTENTICACIÓN con HProxy al abonar crédito: {exc}"
+            )
+            return None
+        except RateLimitedError as exc:
+            await self._to_review(
+                order, f"Proveedor limitado por tasa (429, Retry-After={exc.retry_after}) al abonar crédito: {exc}"
+            )
+            return None
+        except HProxyError as exc:
+            await self._to_review(order, f"Fallo abonando crédito del cliente en el proveedor: {exc}")
+            return None
+        await self._record_provider_txn(
+            kind="credit_grant", external_ref=request_id, order=order,
+            amount_cents=grant_amount, user_id=user.id,
+            description=(
+                "Crédito cliente final (faltante del importe comercial)"
+                + (" — YA APLICADO (señal idempotente oficial)" if already else "")
+            ),
+            payload={
+                "request_id": request_id,
+                "already_applied": already,
+                "amount_needed_cents": int(amount_needed),
+                "credit_before_cents": credit_before,
+            },
+        )
+        return True
+
+    async def _create_provider_order(
+        self, order: Order, user: User, customer_id: str, amount_now: int
+    ) -> tuple[ProviderOrderResult | None, int]:
+        """POST /orders con clave estable, expected correcto y reintentos LIMITADOS.
+
+        Devuelve (resultado, coste_cobrado). result=None ⇒ el pedido quedó en
+        revisión (motivo ya persistido). Contratos aplicados:
+        - Idempotency-Key estable por intención comercial (order.number); un
+          reintento CON la misma clave converge a la misma orden (nunca
+          doble compra). Nueva clave SOLO tras un 409 duplicate (rechazo
+          CIERTO por cuerpo distinto) y como último recurso, persistida.
+        - price_changed (409): nada cobrado, nada creado. Re-cotización
+          autoritativa + revalidación de política; reintento solo si el
+          nuevo importe es compatible con lo ya pagado (máx.
+          MAX_PRICE_CORRECTIONS). Sin extraer importes del texto del error:
+          el cuerpo oficial trae amountCents.
+        - Resultado incierto (timeout/red/5xx): UN reintento inmediato con
+          la MISMA clave (converge); si vuelve a fallar → revisión con
+          diagnóstico, sin repetir a ciegas.
+        """
+        key = order.idempotency_key or order.number
+        expected = int(amount_now)
+        corrections = 0
+        key_rederived = False
+        network_retry_done = False
+        cost_charged = int(order.cost_quote_cents)
+
+        while True:
+            try:
+                result = await self.hproxy.create_order(
+                    product_id=order.provider_product_id,
+                    quantity=order.quantity,
+                    idempotency_key=key,
+                    reseller_customer_id=customer_id,
+                    country=order.country,
+                    period_days=order.period_days,
+                    expected_amount_cents=expected,
+                )
+                return result, cost_charged
+            except ProviderPriceChanged as exc:
+                # 409 price_changed OFICIAL: nada cobrado, no hay orden.
+                corrections += 1
+                if corrections > MAX_PRICE_CORRECTIONS:
+                    await self._to_review(
+                        order,
+                        f"409 price_changed persistente tras {MAX_PRICE_CORRECTIONS} correcciones "
+                        f"(nuevo amountCents={exc.new_amount_cents}): revisión humana.",
+                    )
+                    return None, cost_charged
+                amount_quote = await self._order_amount_quote(order, user)
+                new_amount = (
+                    int(amount_quote.order_amount_cents)
+                    if amount_quote is not None and amount_quote.order_amount_cents is not None
+                    else exc.new_amount_cents
+                )
+                if new_amount is None:
+                    await self._to_review(
+                        order,
+                        f"409 price_changed sin amountCents interpretable en el cuerpo "
+                        f"({exc.body}): no se extraen importes de textos.",
+                    )
+                    return None, cost_charged
+                cost_now = int(amount_quote.total_cents) if amount_quote is not None else None
+                if cost_now is None:
+                    try:
+                        cost_now = int((await self.hproxy.quote_price(
+                            order.provider_product_id, order.quantity,
+                            country=order.country, period_days=order.period_days,
+                        )).total_cents)
+                    except HProxyError as qexc:
+                        await self._to_review(
+                            order, f"No se pudo re-cotizar el coste tras price_changed: {qexc}"
+                        )
+                        return None, cost_charged
+                product_row = await self.catalog.get(order.product_id)
+                incompatible = await self._commercial_policy_check(order, int(new_amount), cost_now, product_row)
+                if incompatible:
+                    await self._to_review(
+                        order,
+                        f"price_changed a {fmt_usd(int(new_amount))}: {incompatible}",
+                    )
+                    await self.notifier.admin_alert(
+                        f"⚠️ Pedido {order.number}: el proveedor cambió el importe a "
+                        f"{fmt_usd(int(new_amount))} (pagado {fmt_usd(order.total_cents)}). "
+                        "Nada se cobró; el pago del cliente está seguro."
+                    )
+                    return None, cost_charged
+                expected = int(new_amount)
+                order.provider_amount_cents = expected
+                await self.session.flush()
+                await audit.log(
+                    self.session, "order.price_changed_corrected",
+                    actor_type="system", entity_type="order", entity_id=order.id,
+                    data={"number": order.number, "new_amount_cents": expected, "attempt": corrections},
+                )
+                if expected > amount_now:
+                    # El importe SUBIÓ tras el primer abono: completar el
+                    # faltante con un movimiento NUEVO y versionado (cada
+                    # movimiento es una intención distinta; el request_id
+                    # original ya está ligado a su importe). Si el faltante no
+                    # se puede abonar, el helper deja el pedido en revisión.
+                    granted_ok = await self._grant_credit_for_order(
+                        order, user, customer_id, expected,
+                        request_suffix=f"-p{corrections}",
+                    )
+                    if not granted_ok:
+                        return None, cost_charged
+                # misma clave (convergencia oficial) — el cuerpo corregido
+                continue
+            except HProxyError as exc:
+                if exc.code == "duplicate" and not key_rederived:
+                    # Rechazo CIERTO (la clave quedó ligada a otro cuerpo):
+                    # derivar UNA clave versionada, persistida y auditada.
+                    key_rederived = True
+                    key = f"{order.number}-p2"
+                    order.idempotency_key = key
+                    await self.session.flush()
+                    await audit.log(
+                        self.session, "order.idempotency_key_derived",
+                        actor_type="system", entity_type="order", entity_id=order.id,
+                        data={"number": order.number, "new_key": key, "reason": "409 duplicate"},
+                    )
+                    continue
+                uncertain = exc.status_code is None or exc.status_code >= 500
+                if uncertain and not network_retry_done:
+                    # Resultado desconocido: UN reintento inmediato con la
+                    # MISMA clave converge a la orden ya creada (contrato
+                    # oficial); nunca una clave nueva con resultado incierto.
+                    network_retry_done = True
+                    await asyncio.sleep(2)
+                    continue
+                if isinstance(exc, CustomerCreditInsufficient):
+                    diag = await self._customer_credit_diagnostic(order, customer_id, expected)
+                    await self._to_review(order, f"402 customer_credit_insufficient. {diag}")
+                    await self.notifier.admin_alert(
+                        f"⚠️ Pedido {order.number}: crédito del cliente insuficiente en HProxy. "
+                        "El pago original está verificado; NO se le pide otro pago. "
+                        f"{diag}"
+                    )
+                    return None, cost_charged
+                if isinstance(exc, InsufficientResellerBalance):
+                    await self._to_review(
+                        order, "Saldo del proveedor insuficiente (402 reseller_balance_insufficient)."
+                    )
+                    await self.notifier.admin_alert(
+                        f"🚨 Pedido {order.number} detenido: SALDO DEL PROVEEDOR INSUFICIENTE. Recarga el balance."
+                    )
+                    return None, cost_charged
+                if isinstance(exc, ProductUnavailable):
+                    await self._to_review(order, f"Producto no disponible en el proveedor: {exc}")
+                    await self.notifier.admin_alert(
+                        f"⚠️ Pedido {order.number}: el producto ya no está disponible en el proveedor."
+                    )
+                    return None, cost_charged
+                if isinstance(exc, ProviderAuthError):
+                    await self._to_review(
+                        order, f"Autenticación/permisos del proveedor ({exc.code or exc.status_code}): {exc}"
+                    )
+                    await self.notifier.admin_alert(
+                        f"🚨 Pedido {order.number}: problema de CLAVE/PERMISOS de HProxy: {exc}"
+                    )
+                    return None, cost_charged
+                await self._to_review(
+                    order,
+                    f"Error del proveedor al crear la orden (resultado no confirmado; "
+                    f"reintento SOLO con la misma Idempotency-Key {key}): {exc}",
+                )
+                await self.notifier.admin_alert(
+                    f"🚨 Pedido {order.number}: error de proveedor en aprovisionamiento: {exc}"
+                )
+                return None, cost_charged
+
+    async def _customer_credit_diagnostic(self, order: Order, customer_id: str, amount_needed: int) -> str:
+        """Diagnóstico del crédito del cliente (GET /customer, documentado)."""
+        try:
+            customer = await self.hproxy.get_customer(customer_id)
+            credit = customer.credit_cents
+        except HProxyError as exc:
+            return f"No se pudo leer el crédito del cliente ({customer_id}): {exc}"
+        if credit is None:
+            return f"Crédito del cliente {customer_id} no informado por el proveedor."
+        shortfall = max(0, amount_needed - int(credit))
+        return (
+            f"Cliente {customer_id}: crédito {fmt_usd(int(credit))}, importe necesario "
+            f"{fmt_usd(amount_needed)}, faltante {fmt_usd(shortfall)}. "
+            "Continúa desde la etapa pendiente con el abono idempotente (sin nuevo pago)."
+        )
 
     async def poll_provider_order(self, order: Order) -> None:
         """Consulta el estado de la orden en el proveedor (sin repetir la compra)."""
@@ -493,7 +834,12 @@ class OrderService:
         await self.session.flush()
         if result.status == "completed" and await self._transition(order.id, "provisioning", "completed"):
             order.status = "completed"
-            await self._complete_side_effects(order, charge_cents=result.total_cents)
+            # v1.6.10 (BUG-04): el asiento de coste usa el yourCostCents
+            # verificado al aprovisionar (provider_cost_cents), NO el
+            # amountCents de la orden (que es el débito al CRÉDITO del
+            # cliente a precios de panel — cifras distintas por diseño).
+            cost = order.provider_cost_cents if order.provider_cost_cents is not None else result.total_cents
+            await self._complete_side_effects(order, cost_cents=int(cost) if cost is not None else None)
         elif result.status in {"failed", "cancelled"}:
             await self._to_review(order, f"Orden del proveedor terminó en estado {result.status}.")
         elif result.status in {"refunded", "review", "underpaid"}:
@@ -508,26 +854,29 @@ class OrderService:
             else:
                 await self._to_review(order, f"Orden del proveedor terminó en estado {result.status}.")
 
-    async def finalize_delivery(self, order: Order, charge_cents: int | None) -> None:
+    async def finalize_delivery(self, order: Order, cost_cents: int | None) -> None:
         if not await self._transition(order.id, "provisioning", "completed"):
             return
         order.status = "completed"
-        await self._complete_side_effects(order, charge_cents=charge_cents)
+        await self._complete_side_effects(order, cost_cents=cost_cents)
 
-    async def _complete_side_effects(self, order: Order, charge_cents: int | None) -> None:
+    async def _complete_side_effects(self, order: Order, cost_cents: int | None) -> None:
         order.completed_at = datetime.now(timezone.utc)
         user = await self.session.get(User, order.user_id)
 
-        charge = int(charge_cents) if charge_cents is not None else order.cost_quote_cents
+        # v1.6.10 (BUG-04): coste = yourCostCents (débito a NUESTRO balance).
+        # Fallback histórico: cost_quote_cents cotizado en la venta. El
+        # amountCents comercial queda registrado aparte en provider_amount_cents.
+        cost = int(cost_cents) if cost_cents is not None else int(order.cost_quote_cents)
         await ledger.record(
             self.session, "cost",
-            debit_cents=charge, order_id=order.id,
-            description=f"Costo proveedor pedido {order.number}",
+            debit_cents=cost, order_id=order.id,
+            description=f"Costo proveedor pedido {order.number} (yourCostCents)",
         )
         await self._record_provider_txn(
             kind="order_charge", external_ref=f"order-{order.number}", order=order,
-            amount_cents=-charge, user_id=user.id if user else None,
-            description="Cargo del proveedor al balance de revendedor",
+            amount_cents=-cost, user_id=user.id if user else None,
+            description="Cargo del proveedor al balance de revendedor (yourCostCents)",
         )
 
         # Entrega: planes (per-GB) o proxies dedicados, cifrados en reposo
@@ -564,7 +913,11 @@ class OrderService:
         await audit.log(
             self.session, "order.completed",
             actor_type="system", entity_type="order", entity_id=order.id,
-            data={"number": order.number, "charge_cents": charge},
+            data={
+                "number": order.number,
+                "cost_cents": cost,
+                "provider_amount_cents": order.provider_amount_cents,
+            },
         )
         if user:
             await self.notifier.user_message(
@@ -572,7 +925,7 @@ class OrderService:
                 f"✅ Tu pedido {order.number} está completado. "
                 "Revisa «Mis proxies» para usar tus proxies.",
             )
-        await self.notifier.admin_alert(f"📦 Pedido {order.number} completado (costo {fmt_usd(charge)}).")
+        await self.notifier.admin_alert(f"📦 Pedido {order.number} completado (costo {fmt_usd(cost)}).")
 
     # ---------------------------------------------------------------- regeneración de líneas
 
@@ -643,6 +996,13 @@ class OrderService:
         """Anula el pedido, revoca el crédito del cliente en el proveedor y registra la devolución.
 
         Permitido desde review, paid o completed (reembolso posterior a entrega).
+        v1.6.10 (BUG-02/BUG-04): la reversión usa el importe REALMENTE abonado
+        (sumatorio de los provider_txn credit_grant del pedido — bajo la
+        política del faltante NO coincide con el precio de venta) y el
+        método oficial direction=revoke con request_id estable
+        `revoke-{number}` (idempotente). revoke_exceeds_credit se propaga
+        tipado: el admin recibe la cifra restante que nombra el proveedor.
+        Nunca se generan request_id nuevos para el mismo intento.
         """
         from_status = order.status if order.status in ("review", "paid", "completed") else None
         if not from_status:
@@ -652,16 +1012,26 @@ class OrderService:
         order.status = "refunded"
         order.failure_reason = reason or order.failure_reason
         user = await self.session.get(User, order.user_id)
+        granted_amount = await self._granted_credit_for_order(order)
+        request_id = f"revoke-{order.number}"
         try:
-            await self.hproxy.grant_customer_credit(
-                -order.total_cents, request_id=f"revoke-{order.number}",
+            await self.hproxy.revoke_customer_credit(
+                granted_amount, request_id=request_id,
                 reseller_customer_id=self.reseller_customer_id(user),
                 note=f"Reembolso pedido {order.number}",
             )
             await self._record_provider_txn(
-                kind="credit_revoke", external_ref=f"revoke-{order.number}", order=order,
-                amount_cents=-order.total_cents, user_id=user.id if user else None,
-                description="Reversión de crédito por reembolso",
+                kind="credit_revoke", external_ref=request_id, order=order,
+                amount_cents=-granted_amount, user_id=user.id if user else None,
+                description="Reversión de crédito por reembolso (direction=revoke)",
+            )
+        except RevokeExceedsCredit as exc:
+            # Oficial: la reversión supera el crédito restante y el cuerpo
+            # nombra la cifra. Se conserva el pedido reembolsado localmente y
+            # el admin decide la corrección manual con el dato exacto.
+            await self.notifier.admin_alert(
+                f"⚠️ Reembolso de {order.number}: el proveedor rechazó la reversión "
+                f"(revoke_exceeds_credit): {exc}. Crédito realmente abonado: {fmt_usd(granted_amount)}."
             )
         except HProxyError as exc:
             await self.notifier.admin_alert(
@@ -686,9 +1056,27 @@ class OrderService:
         await audit.log(
             self.session, "order.refunded",
             actor_type="admin", actor_id=admin_id, entity_type="order", entity_id=order.id,
-            data={"number": order.number, "reason": reason},
+            data={"number": order.number, "reason": reason, "revoked_credit_cents": granted_amount},
         )
         return True
+
+    async def _granted_credit_for_order(self, order: Order) -> int:
+        """Suma del crédito REALMENTE abonado a este pedido (provider_txn).
+
+        Fallback histórico: los pedidos anteriores a v1.6.10 abonaban el
+        precio de venta completo (order.total_cents).
+        """
+        from app.db.models import ProviderTransaction
+
+        res = await self.session.execute(
+            select(func.coalesce(func.sum(ProviderTransaction.amount_cents), 0)).where(
+                ProviderTransaction.provider == "hproxy",
+                ProviderTransaction.order_id == order.id,
+                ProviderTransaction.kind == "credit_grant",
+            )
+        )
+        total = int(res.scalar_one() or 0)
+        return total if total > 0 else int(order.total_cents)
 
     async def cancel_pending(self, order: Order, reason: str, actor: str = "system") -> bool:
         if not await self._transition(order.id, "awaiting_payment", "cancelled"):
@@ -781,10 +1169,38 @@ class OrderService:
     async def _record_provider_txn(
         self, *, kind: str, external_ref: str, order: Order,
         amount_cents: int, user_id: int | None, description: str,
+        payload: dict | None = None,
     ) -> None:
+        """Persiste un movimiento del proveedor — IDEMPOTENTE por (kind, ref).
+
+        BUG-05: una reejecución (reinicio, conciliador, reintento admin) no
+        debe duplicar asientos: si ya existe la fila con el mismo
+        (provider, kind, external_ref) se ACTUALIZA en su lugar (la cifra
+        y el payload pueden completarse cuando la primera pasada crashó
+        antes de conocer el resultado).
+        """
         from app.db.models import ProviderTransaction
 
+        res = await self.session.execute(
+            select(ProviderTransaction).where(
+                ProviderTransaction.provider == "hproxy",
+                ProviderTransaction.kind == kind,
+                ProviderTransaction.external_ref == external_ref,
+                ProviderTransaction.order_id == order.id,
+            )
+        )
+        existing = res.scalars().first()
         balance = await self.svc.get_provider_balance_cents()
+        if existing is not None:
+            existing.amount_cents = int(amount_cents)
+            existing.balance_after_cents = balance
+            existing.description = description
+            if payload is not None:
+                merged = dict(existing.payload or {})
+                merged.update(payload)
+                existing.payload = merged
+            await self.session.flush()
+            return
         self.session.add(
             ProviderTransaction(
                 provider="hproxy", kind=kind, external_ref=external_ref,
@@ -792,6 +1208,7 @@ class OrderService:
                 amount_cents=amount_cents, currency="USD",
                 balance_after_cents=balance,
                 description=description,
+                payload=payload,
             )
         )
         await self.session.flush()

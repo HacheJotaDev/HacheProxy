@@ -5,27 +5,43 @@ Endpoints verificados contra la spec oficial OpenAPI del proveedor
 auditada en v1.2.0; sondas de solo lectura sin clave para confirmar rutas):
 - GET  /products                              — catálogo (id, name, min/maxQuantity, state, available, botShelf…)
 - GET  /products/{id}/price?quantity=N[&country=][&period_days=] — cotización
-      Autoritativa. SIN X-Reseller-Customer-Id: tarifa acordada del socio (NUESTRO
-      COSTO). CON la cabecera: lista de precios minorista del socio (lo que paga
-      el cliente final). Los montos cobrados a NUESTRO monedero van en la orden
-      (amountCents/chargeCents).
+      Autoritativa y con CUATRO importes distintos (spec oficial v1.6.10):
+      yourCostCents (lo que nos debita a nosotros), amountCents (lo que paga
+      el cliente final a NUESTROS precios de panel — es el
+      expected_amount_cents EXACTO de POST /orders), marginCents y listCents.
+      SIN X-Reseller-Customer-Id: verifica NUESTRO COSTE. CON la cabecera:
+      importa COMERCIAL de la orden (la que corre como el cliente y gasta SU
+      crédito). Nunca se mezclan con el precio de venta propio del bot.
 - GET  /products/{id}/options                 — países/periodos (per-IP)
 - POST /orders  {product_id, quantity[, fulfillment_meta][, expected_amount_cents]}
-      + Idempotency-Key (recomendado por la spec: «use your internal order id»)
+      + Idempotency-Key (OBLIGATORIO en clave de reventa: «an order without
+      one is refused before any charge»; reintento con la misma clave
+      CONVERGE a la misma orden, nunca doble cobro)
       + X-Reseller-Customer-Id (cliente final aislado; scope act_as_reseller_customer)
-      Respuesta: {orderId, status, amountCents, chargeCents, payUrl?}
-      409 price_changed si expected_amount_cents ya no coincide (nada se cobra);
-      409 product_unavailable si aparcado; 402 códigos estables de saldo.
+      Respuesta 201 oficial: {orderId, amountCents, currency, status}
+      409 price_changed si expected_amount_cents ya no coincide (nada se
+      cobra; el cuerpo trae el nuevo amountCents/unitPriceCents/quantity);
+      402 customer_credit_insufficient (crédito del cliente corto) vs
+      402 reseller_balance_insufficient (nuestro balance corto); «Nothing
+      half-charges». La orden debita el CRÉDITO DEL CLIENTE (amountCents a
+      nuestros precios) y NUESTRO balance (yourCostCents) en la misma
+      transacción; la diferencia es el margen.
 - GET  /orders/{id}                           — estado público
       (awaiting_payment|processing|completed|failed|review|refunded|cancelled|underpaid)
+- GET  /orders?limit&offset                   — historial paginado (diagnóstico)
 - GET  /plans                                 — planes del cliente (dataGbTotal/dataGbRemaining)
 - POST /plans/{id}/generate {count, country, stickyMinutes} — líneas ({lines: [string]})
 - GET  /proxies?order_id=…                    — IPs dedicadas (ip, portHttp/portSocks, username, password)
 - GET  /wallet                               — balance del monedero del socio {balanceCents}
+- GET  /customer                              — perfil + crédito del cliente final (creditCents)
 - GET  /me                                    — comprobación canónica de clave + scopes
 - PUT  /customer/credit {amount_cents, direction, request_id, note} — crédito del
-      cliente final, idempotente por request_id (409 already_applied = ya aplicado)
+      cliente final, idempotente por request_id (409 already_applied = ya
+      aplicado — señal idempotente oficial, no un error)
 
+Envolvente oficial de ERRORES (docs/errors): {"error": <texto humano>,
+"code": <código máquina>, "requestId": ...}. El código SIEMPRE se lee de
+«code»; jamás se convierte la prosa de «error» en código.
 TODO el dinero viaja en céntimos enteros. Este cliente NO recubre errores como
 éxito: cualquier respuesta inesperada lanza HProxyError.
 """
@@ -38,35 +54,57 @@ from typing import Any
 import httpx
 
 from app.integrations.hproxy.schemas import (
+    CreditAlreadyApplied,
+    CustomerCreditInsufficient,
     HProxyError,
     InsufficientResellerBalance,
     MeInfo,
     PriceList,
     PriceListLine,
     ProductUnavailable,
+    ProviderAuthError,
     ProviderBalance,
+    ProviderCustomerInfo,
     ProviderOrderResult,
     ProviderPlan,
     ProviderPriceChanged,
     ProviderProduct,
     ProviderQuote,
+    RateLimitedError,
+    RevokeExceedsCredit,
 )
 
 logger = logging.getLogger(__name__)
 
-# Códigos de error ESTABLES de la spec oficial (https://hproxy.com/api/v1/openapi.json).
-# 402: familia de saldo (varios códigos, mismo tratamiento operativo: revisar/recargar).
-# 409: price_changed (nada cobrado, hay que re-cotizar) y product_unavailable.
-# already_applied NO está aquí: es ÉXITO idempotente de PUT /customer/credit.
+# Códigos de error ESTABLES de la spec oficial (https://hproxy.com/api/v1/openapi.json
+# + tabla «Common codes» de /docs/errors). La envolvente oficial es
+# {"error": <texto humano>, "code": <código máquina>, "requestId": ...}: el
+# código máquina SIEMPRE vive en «code».
+# 402: familia de saldo (dos tratamientos distintos: balance del revendedor
+#      vs crédito del cliente final — v1.6.10 los separa en excecciones).
+# 409: price_changed (nada cobrado, hay que re-cotizar), product_unavailable,
+#      already_applied (crédito idempotente — SEÑAL DE ÉXITO para el mismo
+#      request_id, la convierte grant_customer_credit) y revoke_exceeds_credit.
 ERROR_MAP = {
     "reseller_balance_insufficient": InsufficientResellerBalance,
     "insufficient_balance": InsufficientResellerBalance,
     "key_spend_cap_reached": InsufficientResellerBalance,
-    "customer_credit_insufficient": HProxyError,
+    "customer_credit_insufficient": CustomerCreditInsufficient,
     "product_unavailable": ProductUnavailable,
     "price_changed": ProviderPriceChanged,
+    "already_applied": CreditAlreadyApplied,
+    "revoke_exceeds_credit": RevokeExceedsCredit,
+    "unauthorized": ProviderAuthError,
+    "account_blocked": ProviderAuthError,
+    "ip_not_allowed": ProviderAuthError,
+    "reseller_forbidden": ProviderAuthError,
     "unknown_field": HProxyError,
 }
+
+# Códigos conocidos que pueden llegar sin la envolvente completa (p. ej.
+# respuestas legadas con solo {"error": "price_changed"}): se reconocen solo
+# si el texto de «error» ES EXACTAMENTE un token máquina (snake_case corto),
+# jamás si es prosa humana («The price changed since you saw it…»).
 
 
 class HProxyClient:
@@ -109,16 +147,65 @@ class HProxyClient:
                 body = resp.json()
             except Exception:
                 body = {"raw": resp.text[:200]}
-            code = str(body.get("error") or body.get("code") or body.get("detail") or "")
+            if not isinstance(body, dict):
+                body = {"raw": str(body)[:200]}
+            code, human = self._extract_code(body)
             exc_cls = ERROR_MAP.get(code, HProxyError)
+            if resp.status_code == 429:
+                retry_after = None
+                raw_ra = resp.headers.get("Retry-After")
+                if raw_ra:
+                    try:
+                        retry_after = float(raw_ra)
+                    except ValueError:
+                        retry_after = None
+                raise RateLimitedError(
+                    f"HProxy 429 en {method} {path} (Retry-After={raw_ra or '?'}): {human or code}",
+                    status_code=429,
+                    code=code or "rate_limited",
+                    body=body,
+                    retry_after=retry_after,
+                )
             raise exc_cls(
-                f"HProxy {resp.status_code} en {method} {path}: {code or body}",
+                f"HProxy {resp.status_code} en {method} {path} [{code or 'sin-codigo'}]: {human or body}",
                 status_code=resp.status_code,
                 code=code,
+                body=body,
             )
         if resp.status_code == 204 or not resp.content:
             return {}
         return resp.json()
+
+    @staticmethod
+    def _extract_code(body: dict) -> tuple[str, str]:
+        """(código máquina, texto humano) según la envolvente oficial.
+
+        Oficial: {"error": <humano>, "code": <máquina>, "requestId": ...}.
+        BUG raíz del incidente v1.6.9: se usaba «error» (prosa humana) como
+        código, así que «price_changed» y «already_applied» jamás
+        coincidían con las excepciones tipadas y todo acababa en revisión.
+        Reglas:
+        1. `code` presente y escalar → es el código máquina (fuente primaria).
+        2. Si `code` falta, el texto de `error` SOLO se acepta como código
+           cuando es un token máquina exacto (snake_case, ≤40 chars) — la
+           prosa humana nunca se convierte en código.
+        3. El texto humano se devuelve aparte para el mensaje.
+        """
+        code = body.get("code")
+        error_text = body.get("error")
+        human = str(error_text) if error_text is not None else ""
+        if isinstance(code, str) and code.strip():
+            return code.strip(), human
+        if code is None and isinstance(error_text, str):
+            token = error_text.strip()
+            if token and len(token) <= 40 and all(
+                ch.islower() or ch.isdigit() or ch == "_" for ch in token
+            ) and "_" in token:
+                # Solo tokens máquina exactos legados (p. ej. "price_changed"
+                # como valor de «error»). La prosa («The price changed…»)
+                # contiene espacios/mayúsculas y NO pasa este filtro.
+                return token, human
+        return "", human
 
     @staticmethod
     def _as_customer(reseller_customer_id: str | None) -> dict:
@@ -189,7 +276,10 @@ class HProxyClient:
             unit_cents=self._first_cents(data, ("unitPriceCents", "unitCents")),
             amount_cents=self._first_cents(data, ("amountCents",)),
             list_cents=self._first_cents(data, ("listCents",)),
-            billing_type=data.get("billing_type") if isinstance(data.get("billing_type"), str) else None,
+            margin_cents=self._first_cents(data, ("marginCents",)),
+            # Campo oficial billingType (camelCase); «billing_type» queda por
+            # compatibilidad con respuestas ya sincronizadas.
+            billing_type=data.get("billingType") if isinstance(data.get("billingType"), str) else None,
             currency="USD",
             raw=data,
         )
@@ -269,6 +359,48 @@ class HProxyClient:
             raise HProxyError(f"GET /wallet sin balanceCents reconocible: {data}")
         return ProviderBalance(balance_cents=int(cents), currency="USD", raw=data if isinstance(data, dict) else {})
 
+    async def get_customer(self, reseller_customer_id: str) -> ProviderCustomerInfo:
+        """GET /customer — perfil y crédito del cliente final (spec oficial).
+
+        Respuesta oficial: {"customer": {externalId, label, contactEmail,
+        creditCents, createdAt, lastSeenAt}}. `creditCents` es el crédito
+        que el cliente aún puede gastar A NUESTROS PRECIOS: lectura
+        documentada para diagnóstico y cálculo del faltante antes de abonar.
+        Un saldo coincidente NO prueba por sí solo que un movimiento
+        concreto se aplicó — para eso está el request_id.
+        """
+        data = await self._request("GET", "/customer", headers=self._as_customer(reseller_customer_id))
+        item = data.get("customer") if isinstance(data, dict) and isinstance(data.get("customer"), dict) else data
+        item = item if isinstance(item, dict) else {}
+        external_id = str(item.get("externalId") or item.get("external_id") or reseller_customer_id)
+        credit = self._first_cents(item, ("creditCents", "credit_cents"))
+        return ProviderCustomerInfo(
+            external_id=external_id,
+            label=item.get("label") if isinstance(item.get("label"), str) else None,
+            contact_email=item.get("contactEmail") if isinstance(item.get("contactEmail"), str) else None,
+            credit_cents=credit,
+            raw=item,
+        )
+
+    async def list_orders(
+        self, *, limit: int = 15, offset: int = 0, reseller_customer_id: str | None = None
+    ) -> list[dict]:
+        """GET /orders — historial de órdenes (spec oficial, paginado).
+
+        Diagnóstico de recuperación (BUG-08): comprobar si existe una orden
+        remota antes de reintentar una compra. Límites oficiales: limit
+        1–200 (default 15), offset >= 0. Devuelve los dicts crudos oficiales
+        (orderId, productId, type, status, quantityGb, amountCents, …).
+        """
+        limit = max(1, min(int(limit), 200))
+        offset = max(0, int(offset))
+        data = await self._request(
+            "GET", "/orders", params={"limit": limit, "offset": offset},
+            headers=self._as_customer(reseller_customer_id),
+        )
+        items = data if isinstance(data, list) else (data.get("orders") or data.get("data") or []) if isinstance(data, dict) else []
+        return [i for i in items if isinstance(i, dict)]
+
     async def grant_customer_credit(
         self,
         amount_cents: int,
@@ -301,10 +433,52 @@ class HProxyClient:
                 json_body=body,
                 headers=self._as_customer(reseller_customer_id),
             )
-        except HProxyError as exc:
-            if exc.status_code == 409 and exc.code == "already_applied":
-                return {"already_applied": True}
-            raise
+        except CreditAlreadyApplied as exc:
+            # Semántica oficial: repetir el request_id responde 409
+            # already_applied INSTEAD of moving the credit twice — el
+            # movimiento YA está aplicado. Se devuelve como éxito estructurado
+            # (nunca como error) para que el reintento idempotente continúe.
+            # NOTA v1.6.10: el código máquina viene de body["code"]
+            # (envolvente oficial); antes se comparaba contra la prosa humana
+            # de body["error"] y already_applied nunca se reconocía.
+            return {"already_applied": True, "raw": exc.body}
+
+    async def revoke_customer_credit(
+        self,
+        amount_cents: int,
+        request_id: str,
+        reseller_customer_id: str,
+        *,
+        note: str | None = None,
+    ) -> dict:
+        """PUT /customer/credit direction=revoke — reversión explícita.
+
+        A diferencia del grant (donde already_applied es éxito idempotente),
+        aquí los códigos 409 se PROPAGAN tipados:
+        - already_applied → la reversión con ese request_id ya se aplicó
+          (también éxito idempotente para el mismo intento).
+        - revoke_exceeds_credit → la cifra supera el crédito restante; la
+          respuesta oficial nombra el restante y viaja en el cuerpo para el
+          diagnóstico. NUNCA se revoca a ciegas ni se recalcula a mano.
+        """
+        body: dict = {
+            "amount_cents": int(amount_cents),
+            "direction": "revoke",
+            "request_id": request_id,
+        }
+        if int(amount_cents) > 500_000:
+            raise ValueError("Un movimiento de crédito no puede superar $5,000 (límite interno)")
+        if note:
+            body["note"] = note[:200]
+        try:
+            return await self._request(
+                "PUT",
+                "/customer/credit",
+                json_body=body,
+                headers=self._as_customer(reseller_customer_id),
+            )
+        except CreditAlreadyApplied as exc:
+            return {"already_applied": True, "raw": exc.body}
 
     async def set_customer_contact(self, reseller_customer_id: str, *, label: str | None = None) -> dict:
         body: dict = {}
@@ -516,14 +690,24 @@ class HProxyClient:
         oid = str(item.get("orderId") or item.get("id") or item.get("order_id") or "")
         status = str(item.get("status") or item.get("state") or "unknown").lower()
         # Vocabulario público oficial: awaiting_payment|processing|completed|
-        # failed|review|refunded|cancelled|underpaid
+        # failed|review|refunded|cancelled|underpaid (el listado usa
+        # PAYMENT_RECEIVED en mayúsculas — se normaliza a minúsculas).
         final = status in {"completed", "failed", "refunded", "cancelled"}
-        # Respuesta oficial: {orderId, status, amountCents, chargeCents, …}.
-        # chargeCents = el cargo real a NUESTRO monedero (costo); amountCents,
-        # el importe de la orden.
-        total = cls._first_cents(item, ("chargeCents", "amountCents", "totalCents", "total_cents"))
+        # Respuesta oficial (201 POST /orders y GET /orders/{id}):
+        # {orderId, amountCents, currency, status}. `amountCents` es el
+        # importe COMERCIAL de la orden (débito al crédito del cliente a
+        # nuestros precios de panel) — NUNCA se interpreta como coste del
+        # revendedor: ese vive en yourCostCents de la cotización.
+        amount = cls._first_cents(item, ("amountCents", "amount_cents"))
+        charge = cls._first_cents(item, ("chargeCents", "charge_cents"))
         return ProviderOrderResult(
-            order_id=oid, status=status, status_is_final=final, total_cents=total, raw=item
+            order_id=oid,
+            status=status,
+            status_is_final=final,
+            amount_cents=amount,
+            total_cents=amount if amount is not None else charge,
+            charge_cents=charge,
+            raw=item if isinstance(item, dict) else {},
         )
 
     @staticmethod

@@ -116,13 +116,17 @@ class CostReportRow(BaseModel):
 class ProviderQuote(BaseModel):
     """Cotización server-authoritative de una orden (GET /products/{id}/price).
 
-    Docs oficiales: en clave de reventa la respuesta dice `yourCostCents`
-    (lo que nos debit por una orden de un cliente), `amountCents` (lo que
-    ese cliente paga), `marginCents` (la diferencia), `listCents` (su propio
-    precio) y `note` (cuál es cuál); la spec OpenAPI añade `unitPriceCents`
-    y `billingType`. Sin X-Reseller-Customer-Id cotizamos NUESTRO coste.
-    El importe cobrado siempre viene de este price door (nunca del objeto
-    «price» del listado, cuyo formato no publica la spec).
+    Docs oficiales (v1.6.10, spec OpenAPI + /docs/proxy-api/products):
+    en clave de reventa la respuesta trae CUATRO importes DISTINTOS que
+    jamás se mezclan:
+    - `yourCostCents`: lo que nos debita NUESTRO balance de revendedor.
+    - `amountCents`: lo que paga el cliente final (nuestro precio de panel;
+      es el `expected_amount_cents` EXACTO que exige POST /orders).
+    - `marginCents`: la diferencia amountCents − yourCostCents.
+    - `listCents`: el precio público del propio HProxy.
+    Sin X-Reseller-Customer-Id la cotización sirve para VERIFICAR EL COSTE;
+    el importe de la orden se cotiza SIEMPRE con la cabecera del cliente
+    (el pedido corre como él y gasta SU crédito a nuestros precios).
     """
 
     model_config = {"extra": "allow"}
@@ -131,22 +135,60 @@ class ProviderQuote(BaseModel):
     quantity: int
     total_cents: int              # yourCostCents: nuestro coste TOTAL para `quantity`
     unit_cents: int | None = None     # unitPriceCents: coste por unidad
-    amount_cents: int | None = None   # amountCents: lo que pagaría el cliente
+    amount_cents: int | None = None   # amountCents: lo que paga el cliente (panel)
     list_cents: int | None = None     # listCents: precio público del proveedor
+    margin_cents: int | None = None   # marginCents: amountCents − yourCostCents
     billing_type: str | None = None    # billingType (payg, subscription, ...)
     currency: str = "USD"
     raw: dict = Field(default_factory=dict)
 
+    @property
+    def order_amount_cents(self) -> int | None:
+        """Importe comercial que cobrará POST /orders al crédito del cliente.
+
+        Fuente autoritativa: amountCents de la cotización CON la cabecera
+        del cliente. Nunca el coste ni el precio de venta propio.
+        """
+        return self.amount_cents
+
+
+class ProviderCustomerInfo(BaseModel):
+    """Cliente final nombrado (GET /customer — spec oficial de reventa).
+
+    `creditCents` es el crédito que el cliente aún puede gastar a NUESTROS
+    precios: la lectura documentada para verificar saldo (diagnóstico y
+    cálculo del faltante antes de abonar).
+    """
+
+    model_config = {"extra": "allow"}
+
+    external_id: str
+    label: str | None = None
+    contact_email: str | None = None
+    credit_cents: int | None = None
+    raw: dict = Field(default_factory=dict)
+
 
 class ProviderOrderResult(BaseModel):
-    """Resultado de crear/consultar una orden en el proveedor."""
+    """Resultado de crear/consultar una orden en el proveedor.
+
+    v1.6.10: la respuesta oficial documentada es
+    `{orderId, amountCents, currency, status}` (201 de POST /orders).
+    `amountCents` es el importe COMERCIAL de la orden (lo que se debita del
+    crédito del cliente a nuestros precios de panel) — NO es el coste del
+    revendedor (yourCostCents), que se obtiene de la cotización y viaja
+    aparte. `charge_cents` solo se conserva como diagnóstico si el proveedor
+    lo enviara (campo documentado únicamente en el 402 con payUrl).
+    """
 
     model_config = {"extra": "allow"}
 
     order_id: str
     status: str                        # p.ej. completed / processing / failed
     status_is_final: bool = False
-    total_cents: int | None = None
+    amount_cents: int | None = None    # amountCents oficial (importe comercial)
+    total_cents: int | None = None     # compat: amountCents (o chargeCents legado)
+    charge_cents: int | None = None    # diagnóstico: solo en 402 con payUrl
     raw: dict = Field(default_factory=dict)
 
 
@@ -191,12 +233,44 @@ class MeInfo(BaseModel):
 
 
 class HProxyError(Exception):
-    """Error de la API de HProxy con código legible."""
+    """Error de la API de HProxy con código legible.
 
-    def __init__(self, message: str, status_code: int | None = None, code: str | None = None):
+    v1.6.10 (BUG-03/BUG-07, envolvente oficial verificada en /docs/errors y
+    llms-full): TODO error de /api/v1 responde
+    `{"error": <texto humano>, "code": <código máquina>, "requestId": ...}`.
+    El código máquina vive en `code`; `error` es prosa para humanos. Tratar
+    `error` como código fue la causa de que `price_changed` y
+    `already_applied` nunca se reconocieran en producción.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        status_code: int | None = None,
+        code: str | None = None,
+        body: dict | None = None,
+    ):
         self.status_code = status_code
         self.code = code or ""
+        self.body = body if isinstance(body, dict) else {}
         super().__init__(message)
+
+
+class ProviderAuthError(HProxyError):
+    """401 unauthorized / 403 account_blocked·ip_not_allowed — clave o cuenta.
+
+    Problema de CONFIGURACIÓN del revendedor (clave revocada, cuenta
+    bloqueada, IP no permitida): nada lo resuelve reintentando; requiere
+    intervención del dueño en el panel.
+    """
+
+
+class RateLimitedError(HProxyError):
+    """429 — límite de tasa; el encabezado Retry-After indica la espera."""
+
+    def __init__(self, message: str, retry_after: float | None = None, **kw):
+        super().__init__(message, **kw)
+        self.retry_after = retry_after
 
 
 class InsufficientResellerBalance(HProxyError):
@@ -206,7 +280,19 @@ class InsufficientResellerBalance(HProxyError):
     (monedero propio corto), `key_spend_cap_reached` (tope diario de la
     clave), `reseller_balance_insufficient` (balance del socio corto — nada
     que el cliente pueda arreglar) y `customer_credit_insufficient` (el
-    crédito del cliente final es corto — el cliente recarga).
+    crédito del cliente final es corto — se diagnostica y revisa; JAMÁS se
+    le pide otro pago al cliente cuando el original ya fue verificado).
+    """
+
+
+class CustomerCreditInsufficient(HProxyError):
+    """402 customer_credit_insufficient — el crédito del cliente final es corto.
+
+    La orden (que corre COMO el cliente) debita SU crédito a nuestros
+    precios de panel; si es corto, se rechaza sin cargo («Nothing
+    half-charges»). Diagnóstico: leer GET /customer (creditCents) y comparar
+    con el importe comercial; continuar desde la etapa pendiente con el
+    abono idempotente — nunca pidiendo otro pago.
     """
 
 
@@ -214,10 +300,48 @@ class ProductUnavailable(HProxyError):
     """409 product_unavailable — producto aparcado o fuera del estante del bot."""
 
 
+class CreditAlreadyApplied(HProxyError):
+    """409 already_applied — el request_id YA se aplicó (semántica oficial).
+
+    Docs oficiales PUT /customer/credit: «a repeat with the same id answers
+    409 already_applied instead of moving the credit twice, so a retry is
+    always safe». Es la señal IDEMPOTENTE de que el movimiento previamente
+    intentado con ese request_id está aplicado: no es un fallo y no debe
+    generarse un request_id nuevo para repetirlo.
+    """
+
+
+class RevokeExceedsCredit(HProxyError):
+    """409 revoke_exceeds_credit — la reversión supera el crédito restante.
+
+    La respuesta oficial nombra la cifra restante; se propaga para el
+    diagnóstico administrativo (nunca se revoca a ciegas).
+    """
+
+
 class ProviderPriceChanged(HProxyError):
     """409 price_changed — el precio se movió; NO se cobró nada.
 
-    La respuesta lleva el nuevo `amountCents` (spec oficial). El pedido debe
-    volver a cotizarse.
+    Envolvente oficial (docs/errors): el cuerpo lleva el nuevo
+    `amountCents`, `unitPriceCents` y `quantity`, y el `code` máquina es
+    `price_changed`. Nada se cobró y NO se creó orden: se re-cotiza de
+    forma autoritativa y se reintenta LIMITADO solo si el nuevo importe es
+    compatible con el pedido ya pagado.
     """
+
+    def __init__(self, message: str, **kw):
+        super().__init__(message, **kw)
+        body = self.body or {}
+        self.new_amount_cents = self._int_or_none(body.get("amountCents"))
+        self.new_unit_price_cents = self._int_or_none(body.get("unitPriceCents"))
+        self.new_quantity = self._int_or_none(body.get("quantity"))
+
+    @staticmethod
+    def _int_or_none(v: object) -> int | None:
+        if isinstance(v, bool) or v is None:
+            return None
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return None
 

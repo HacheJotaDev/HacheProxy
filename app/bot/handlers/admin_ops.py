@@ -374,6 +374,20 @@ async def incidents_section(call: CallbackQuery, callback_data: AdminCB, bundle,
             f"Cliente: <code>{target.telegram_id if target else order.user_id}</code>",
             f"Producto: {esc(order.provider_product_id)} × {order.quantity}",
             f"Total: {fmt_usd(order.total_cents)} · Costo: {fmt_usd(order.cost_quote_cents)}",
+            # v1.6.10 (BUG-08): los importes del proveedor por separado —
+            # venta (histórico intacto), importe comercial (amountCents,
+            # débito al crédito del cliente) y coste real (yourCostCents).
+            # Orden remota y etapas ya completadas: recuperar desde lo
+            # pendiente sin repetir compras ni abonos.
+            (
+                f"HProxy: importe {fmt_usd(order.provider_amount_cents)} · coste {fmt_usd(order.provider_cost_cents)}"
+                if order.provider_amount_cents is not None or order.provider_cost_cents is not None
+                else "HProxy: importes pendientes de aprovisionar"
+            ),
+            (
+                f"Orden remota: <code>{esc(order.provider_order_id)}</code> ({order.provider_status or '—'})"
+                if order.provider_order_id else "Orden remota: no creada (la compra puede reintentarse)"
+            ),
             f"Motivo: {esc(order.review_reason or '—')}",
         ])
         rows = []

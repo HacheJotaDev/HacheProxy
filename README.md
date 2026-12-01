@@ -204,6 +204,16 @@ docker compose run --rm app python scripts/costs_report.py --coins
   (auditada) y el pago se detecta por minería de eventos ya recibidos o recuperación manual.
 - Pagos parciales → revisión humana; nunca se entregan productos por pagos incompletos.
 - Aprovisionamiento con `Idempotency-Key` estable: reintentos nunca cobran dos veces.
+- v1.6.10 (ciclo comercial oficial HProxy, auditado contra docs + OpenAPI):
+  `expected_amount_cents` es el `amountCents` de la cotización CON la cabecera
+  del cliente (precio de PANEL) — jamás el precio de venta del bot ni el
+  coste; el crédito del cliente se abona SOLO por el faltante (GET /customer)
+  con request_id estable; los códigos máquina de error se leen de `body["code"]`
+  (`already_applied` = éxito idempotente del mismo intento, `price_changed` =
+  re-cotización + reintento limitado solo compatible, `duplicate` = clave
+  versionada única); el asiento de coste usa `yourCostCents` — venta, importe
+  comercial y coste viajan separados (`orders.provider_amount_cents` /
+  `provider_cost_cents`) y los importes históricos jamás se reescriben.
 - Deriva de precio: si el costo vigente supera la tolerancia, el pedido se detiene y pasa a revisión.
 - Libro contable inmutable: correcciones solo con movimientos compensatorios auditados.
 - Gate comercial `LIVE_ORDERS_ENABLED` + alertas de saldo insuficiente del proveedor.

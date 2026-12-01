@@ -25,6 +25,8 @@ from __future__ import annotations
 import uuid
 
 from app.integrations.hproxy.schemas import (
+    CreditAlreadyApplied,
+    CustomerCreditInsufficient,
     HProxyError,
     InsufficientResellerBalance,
     MeInfo,
@@ -32,8 +34,10 @@ from app.integrations.hproxy.schemas import (
     PriceListLine,
     ProductUnavailable,
     ProviderBalance,
+    ProviderCustomerInfo,
     ProviderOrderResult,
     ProviderPlan,
+    ProviderPriceChanged,
     ProviderProduct,
     ProviderQuote,
 )
@@ -226,18 +230,23 @@ MOCK_CATALOG = [
 ]
 
 # Price door del mock (clave de reventa): yourCostCents = tarifa negociada
-# (referencias del socio: $0.40/GB Lite, $1.10/GB Premium), listCents = precio
-# público del proveedor. Productos por dirección: tabla (país, periodo).
+# (referencias del socio: $0.40/GB Lite, $1.10/GB Premium), customer = precio
+# de PANEL del socio (lo que paga el cliente final a nuestros precios — el
+# amountCents con X-Reseller-Customer-Id), listCents = precio público del
+# proveedor. Productos por dirección: tabla (país, periodo).
+# v1.6.10: los tres importes son DISTINTOS por diseño — el incidente real
+# (venta Telegram 100c vs amountCents 50c) se reproduce con
+# residential-lite: cost 40, panel 50, list 55.
 MOCK_PRICE_DOOR = {
-    "residential-lite": {"unit_cost": 40, "list": 55, "billing": "payg"},
-    "residential-premium": {"unit_cost": 110, "list": 160, "billing": "payg"},
-    "ipv4-per-gb": {"unit_cost": 30, "list": 45, "billing": "payg"},
-    "ipv6-per-gb": {"unit_cost": 12, "list": 18, "billing": "payg"},
-    "isp-rotating": {"unit_cost": 55, "list": 80, "billing": "payg"},
-    "isp-unlimited": {"unit_cost": 80, "list": 120, "billing": "subscription"},  # por Mbps/mes
-    "scraper-api-credits": {"unit_cost": 10, "list": 15, "billing": "payg"},
-    "ipv6-static": {"unit_cost": 90, "list": 130, "billing": "subscription"},   # aparcado
-    "ipv4-dedicated-old": {"unit_cost": 180, "list": 260, "billing": "subscription"},  # retirado
+    "residential-lite": {"unit_cost": 40, "customer": 50, "list": 55, "billing": "payg"},
+    "residential-premium": {"unit_cost": 110, "customer": 145, "list": 160, "billing": "payg"},
+    "ipv4-per-gb": {"unit_cost": 30, "customer": 40, "list": 45, "billing": "payg"},
+    "ipv6-per-gb": {"unit_cost": 12, "customer": 16, "list": 18, "billing": "payg"},
+    "isp-rotating": {"unit_cost": 55, "customer": 70, "list": 80, "billing": "payg"},
+    "isp-unlimited": {"unit_cost": 80, "customer": 105, "list": 120, "billing": "subscription"},  # por Mbps/mes
+    "scraper-api-credits": {"unit_cost": 10, "customer": 14, "list": 15, "billing": "payg"},
+    "ipv6-static": {"unit_cost": 90, "customer": 115, "list": 130, "billing": "subscription"},   # aparcado
+    "ipv4-dedicated-old": {"unit_cost": 180, "customer": 230, "list": 260, "billing": "subscription"},  # retirado
     # Por dirección: (país, periodo) → {your, list, customer} por IP.
     "isp-dedicated": {
         "billing": "subscription",
@@ -259,20 +268,31 @@ MOCK_PRICE_DOOR = {
 }
 
 
-def _mock_table_entry(product_id: str, country: str, period_days: int) -> dict | None:
-    """Entrada de la tabla (país, periodo) de un producto por dirección."""
-    door = MOCK_PRICE_DOOR.get(product_id)
-    if not door or "table" not in door:
-        return None
-    table = door["table"]
-    return table.get((country, period_days)) or table.get((country, 30)) or next(iter(table.values()), None)
-
-
 class MockHProxyClient:
-    """Implementación de la misma interfaz que HProxyClient, sin red."""
+    """Implementación de la misma interfaz que HProxyClient, sin red.
+
+    v1.6.10 (fidelidad con la API oficial verificada en la spec + llms-full):
+    - Envolvente de errores OFICIAL: {"error": <prosa humana>, "code":
+      <código máquina>, "requestId": ...}. El 409 de crédito repetido
+      responde code=already_applied con la prosa real («This credit movement
+      was already applied.») — exactamente el incidente v1.6.9.
+    - Modelo monetario oficial: la orden corre COMO el cliente y debita SU
+      crédito (amountCents a precios de panel) Y nuestro balance
+      (yourCostCents) en la misma transacción; si el crédito es corto →
+      402 customer_credit_insufficient; si el balance es corto →
+      402 reseller_balance_insufficient; nada a medias.
+    - POST /orders exige Idempotency-Key; reintento con la misma clave
+      CONVERGE a la misma orden.
+    """
 
     def __init__(self, initial_balance_cents: int = 50_000):
+        import copy
+
         self.balance_cents = initial_balance_cents
+        # v1.6.10: door POR INSTANCIA (copia profunda) — las perillas que
+        # mutan precios (price_changed_on) no deben filtrarse entre pruebas
+        # ni entre instancias del contenedor.
+        self.price_door: dict = copy.deepcopy(MOCK_PRICE_DOOR)
         self._orders: dict[str, dict] = {}
         self._credit_movements: dict[str, dict] = {}   # request_id -> movement
         self._customer_credit: dict[str, int] = {}
@@ -291,6 +311,44 @@ class MockHProxyClient:
         # country_required (producto mal clasificado como por-unidad).
         self.fail_quote_countries: dict[str, set[str]] = {}
         self.require_country_products: set[str] = set()
+        # v1.6.10: perillas del incidente real.
+        # price_changed_on[pid] = nuevo precio de PANEL unitario que el
+        # proveedor devuelve en el primer 409 price_changed (y que pasa a ser
+        # el vigente). Tras el 409, el reintento con expected corregido crea
+        # la orden (misma Idempotency-Key).
+        self.price_changed_on: dict[str, int] = {}
+        self._price_changed_seen: set[str] = set()      # idempotency_keys que ya recibieron el 409
+        # duplicate_keys = claves que responden 409 duplicate (cuerpo distinto
+        # con la misma Idempotency-Key).
+        self.duplicate_keys: set[str] = set()
+        # fail_next_credit_request: request_id que responde 500 (fallo de red
+        # en el PUT de crédito DESPUÉS de aplicarse — movimiento perdido).
+        self.fail_next_credit_request: set[str] = set()
+        # fail_order_attempts: número de intentos de POST /orders que fallan
+        # con 500 ANTES de funcionar (fallos persistentes → revisión tras el
+        # reintento inmediato único con la misma clave).
+        self.fail_order_attempts: int = 0
+        # fail_malformed_attempts: intentos de POST /orders que responden
+        # 502 con cuerpo SIN envolvente (HTML crudo) — error sin estructura.
+        self.fail_malformed_attempts: int = 0
+        # credit_read_override: lectura FORZADA de GET /customer por cliente
+        # (carrera real: el saldo cambia entre la lectura y la orden).
+        self.credit_read_override: dict[str, int] = {}
+
+    @staticmethod
+    def _err(status: int, code: str, human: str, exc_cls: type = HProxyError) -> HProxyError:
+        """Error TIPADO con la ENVOLVENTE OFICIAL {error, code, requestId}.
+
+        Las pruebas (y el ERROR_MAP del cliente real) tratan las clases:
+        el código máquina viaja en body["code"] y la excepción es del tipo
+        que la API real produciría tras el mapeo.
+        """
+        return exc_cls(
+            f"HProxy {status} (mock) [{code}]: {human}",
+            status_code=status,
+            code=code,
+            body={"error": human, "code": code, "requestId": f"mock-{code}"},
+        )
 
     async def aclose(self) -> None:  # pragma: no cover — paridad de interfaz
         return None
@@ -313,15 +371,36 @@ class MockHProxyClient:
                 return p
         return None
 
+    def _mock_table_entry(self, product_id: str, country: str, period_days: int) -> dict | None:
+        """Entrada de la tabla (país, periodo) de un producto por dirección."""
+        door = self.price_door.get(product_id)
+        if not door or "table" not in door:
+            return None
+        table = door["table"]
+        return table.get((country, period_days)) or table.get((country, 30)) or next(iter(table.values()), None)
+
     def _unit_cost_cents(self, product_id: str, *, country: str = "USA", period_days: int = 30) -> int:
         """yourCostCents unitario con el multiplicador de pruebas aplicado."""
-        door = MOCK_PRICE_DOOR.get(product_id, {})
+        door = self.price_door.get(product_id, {})
         if "table" in door:
-            entry = _mock_table_entry(product_id, country, period_days) or {"your": 100}
+            entry = self._mock_table_entry(product_id, country, period_days) or {"your": 100}
             base = int(entry["your"])
         else:
             base = int(door.get("unit_cost", 100))
         return max(1, round(base * self.cost_multiplier))
+
+    def _customer_unit_cents(self, product_id: str, *, country: str = "USA", period_days: int = 30) -> int:
+        """Precio de PANEL unitario (amountCents con cabecera de cliente).
+
+        v1.6.10: campo `customer` del price door; con cost_multiplier NO se
+        multiplica (es NUESTRO precio de panel, no el coste del proveedor —
+        el multiplicador simula subidas de precio del PROVEEDOR).
+        """
+        door = self.price_door.get(product_id, {})
+        if "table" in door:
+            entry = self._mock_table_entry(product_id, country, period_days) or {"customer": 130}
+            return int(entry["customer"])
+        return int(door.get("customer") or door.get("list") or 100)
 
     async def quote_price(
         self,
@@ -351,39 +430,54 @@ class MockHProxyClient:
         country = country or "USA"
         period_days = period_days or 30
         unit = self._unit_cost_cents(product_id, country=country, period_days=period_days)
-        total = unit * int(quantity)
-        door = MOCK_PRICE_DOOR.get(product_id, {})
+        total_cost = unit * int(quantity)
+        door = self.price_door.get(product_id, {})
         if "table" in door:
-            entry = _mock_table_entry(product_id, country, period_days)
-            list_cents = int(entry["list"] * self.cost_multiplier) if entry else None
+            entry = self._mock_table_entry(product_id, country, period_days)
+            list_unit = int(entry["list"] * self.cost_multiplier) if entry else None
         else:
-            list_cents = int(door.get("list", 0) * self.cost_multiplier) or None
+            list_unit = int(door.get("list", 0) * self.cost_multiplier) or None
+        # listCents oficial: precio público del PROVEEDOR para ESTA orden
+        # (unitario × cantidad; docs: «listCents for an order of your own»).
+        list_cents = (list_unit * int(quantity)) if list_unit else None
+        # v1.6.10 (modelo monetario oficial): la cotización de la clave de
+        # reventa SIEMPRE dice both figures (yourCostCents + amountCents).
+        # CON cabecera de cliente: amountCents = precio de PANEL (lo que ese
+        # cliente paga). SIN cabecera: amountCents = precio propio de la
+        # orden (= listCents). marginCents es la diferencia.
+        if reseller_customer_id:
+            amount_cents = self._customer_unit_cents(product_id, country=country, period_days=period_days) * int(quantity)
+        else:
+            amount_cents = list_cents
+        margin = (amount_cents - total_cost) if amount_cents is not None else None
         return ProviderQuote(
             product_id=product_id,
             quantity=int(quantity),
-            total_cents=total,
+            total_cents=total_cost,
             unit_cents=unit,
-            amount_cents=total,  # sin cliente: importe de la orden = su precio
+            amount_cents=amount_cents,
             list_cents=list_cents,
+            margin_cents=margin,
             billing_type=door.get("billing"),
             currency="USD",
             raw={
                 "productId": product_id,
                 "quantity": int(quantity),
                 "currency": "USD",
-                "amountCents": total,
+                "amountCents": amount_cents,
                 "unitPriceCents": unit,
                 "billingType": door.get("billing"),
-                "yourCostCents": total,
+                "yourCostCents": total_cost,
                 "listCents": list_cents,
-                "marginCents": 0,
-                "note": "mock: yourCostCents is debited from your balance",
+                "marginCents": margin,
+                "note": "yourCostCents is debited from your balance; amountCents is what the customer pays",
+                "resellerCustomer": reseller_customer_id,
             },
         )
 
     async def price_list(self, product_id: str, *, country: str = "USA", period_days: int | None = None) -> PriceList:
         """GET /price-list con la forma oficial (lines/countries/periods/partner)."""
-        door = MOCK_PRICE_DOOR.get(product_id)
+        door = self.price_door.get(product_id)
         if not door or "table" not in door:
             # Docs: «Products sold per GB or by a speed tier answer 400
             # no_price_list» — no es un error del cliente.
@@ -426,7 +520,7 @@ class MockHProxyClient:
 
     async def product_options(self, product_id: str) -> dict:
         """GET /options con la forma oficial: countries (name + alpha-3) y periods."""
-        door = MOCK_PRICE_DOOR.get(product_id)
+        door = self.price_door.get(product_id)
         countries = ["USA", "DEU", "GBR", "FRA", "BRA", "ESP"]
         if door and "table" in door:
             countries = sorted({c for (c, _p) in door["table"]})
@@ -453,6 +547,49 @@ class MockHProxyClient:
             raw={"mock": True},
         )
 
+    async def get_customer(self, reseller_customer_id: str) -> ProviderCustomerInfo:
+        """GET /customer con la forma OFICIAL (envolvente "customer")."""
+        if reseller_customer_id in self.credit_read_override:
+            credit = int(self.credit_read_override[reseller_customer_id])
+        else:
+            credit = self._customer_credit.get(reseller_customer_id, 0)
+        return ProviderCustomerInfo(
+            external_id=reseller_customer_id,
+            label=None,
+            contact_email=None,
+            credit_cents=int(credit),
+            raw={
+                "externalId": reseller_customer_id,
+                "label": None,
+                "contactEmail": None,
+                "creditCents": int(credit),
+                "createdAt": "2026-01-01T00:00:00+00:00",
+                "lastSeenAt": None,
+                "mock": True,
+            },
+        )
+
+    async def list_orders(
+        self, *, limit: int = 15, offset: int = 0, reseller_customer_id: str | None = None
+    ) -> list[dict]:
+        """GET /orders con la forma oficial (paginado, más nuevo primero)."""
+        rows = []
+        for oid, o in self._orders.items():
+            if reseller_customer_id and o.get("customer") and o["customer"] != reseller_customer_id:
+                continue
+            rows.append({
+                "orderId": oid,
+                "productId": o.get("product_id"),
+                "type": "PURCHASE",
+                "status": o.get("status", "processing").upper() if o.get("status") == "PAYMENT" else o.get("status", "processing"),
+                "quantityGb": float(o.get("quantity") or 0),
+                "amountCents": o.get("amountCents"),
+                "currency": "USD",
+                "createdAt": "2026-01-01T00:00:00.000+00:00",
+            })
+        rows.reverse()
+        return rows[offset : offset + max(1, int(limit))]
+
     async def grant_customer_credit(
         self,
         amount_cents: int,
@@ -463,16 +600,82 @@ class MockHProxyClient:
     ) -> dict:
         if abs(amount_cents) > 500_000:
             raise ValueError("Un movimiento de crédito no puede superar $5,000 (límite del proveedor)")
+        if request_id in self.fail_next_credit_request:
+            # El movimiento SÍ se aplica, pero la respuesta se pierde (500
+            # después de aplicar) — el resultado real es desconocido para el
+            # cliente. Fidelidad con «Crédito aplicado, respuesta perdida».
+            self.fail_next_credit_request.discard(request_id)
+            direction = "grant" if amount_cents >= 0 else "revoke"
+            self._credit_movements[request_id] = {
+                "amount_cents": amount_cents, "direction": direction, "customer": reseller_customer_id,
+            }
+            current = self._customer_credit.get(reseller_customer_id, 0) + amount_cents
+            self._customer_credit[reseller_customer_id] = current
+            raise HProxyError(
+                "HProxy 500 (mock) [internal_error]: error interno tras aplicar el movimiento",
+                status_code=500,
+                code="internal_error",
+                body={"error": "internal error", "code": "internal_error", "requestId": "mock-500"},
+            )
         if request_id in self._credit_movements:
-            return {"mock": True, "status": "already_applied"}
+            # Semántica oficial: repetir el request_id responde 409
+            # already_applied con la ENVOLVENTE oficial — la misma prosa
+            # humana del incidente v1.6.9 en producción. TIPADO como la
+            # produces el ERROR_MAP del cliente real.
+            raise CreditAlreadyApplied(
+                'HProxy 409 (mock) [already_applied]: This credit movement was already applied.',
+                status_code=409,
+                code="already_applied",
+                body={
+                    "error": "This credit movement was already applied.",
+                    "code": "already_applied",
+                    "requestId": f"mock-{request_id}",
+                },
+            )
         direction = "grant" if amount_cents >= 0 else "revoke"
+        if direction == "revoke":
+            current = self._customer_credit.get(reseller_customer_id, 0)
+            if -amount_cents > current:
+                raise HProxyError(
+                    f"HProxy 409 (mock) [revoke_exceeds_credit]: revoke exceeds remaining credit ({current})",
+                    status_code=409,
+                    code="revoke_exceeds_credit",
+                    body={
+                        "error": f"The revoke exceeds the customer's remaining credit ({current} cents left).",
+                        "code": "revoke_exceeds_credit",
+                        "requestId": f"mock-{request_id}",
+                    },
+                )
         self._credit_movements[request_id] = {
             "amount_cents": amount_cents, "direction": direction, "customer": reseller_customer_id
         }
         current = self._customer_credit.get(reseller_customer_id, 0)
         current += amount_cents
         self._customer_credit[reseller_customer_id] = current
-        return {"mock": True, "status": "ok", "balanceCents": current}
+        return {
+            "customer": {
+                "externalId": reseller_customer_id,
+                "label": None,
+                "contactEmail": None,
+                "creditCents": current,
+                "mock": True,
+            },
+            "mock": True,
+        }
+
+    async def revoke_customer_credit(
+        self,
+        amount_cents: int,
+        request_id: str,
+        reseller_customer_id: str,
+        *,
+        note: str | None = None,
+    ) -> dict:
+        if int(amount_cents) <= 0:
+            raise ValueError("La reversión requiere un importe positivo")
+        return await self.grant_customer_credit(
+            -int(amount_cents), request_id, reseller_customer_id, note=note
+        )
 
     async def set_customer_contact(self, reseller_customer_id: str, *, label: str | None = None) -> dict:
         return {"mock": True, "status": "ok"}
@@ -490,20 +693,92 @@ class MockHProxyClient:
         period_days: int | None = None,
         expected_amount_cents: int | None = None,
     ) -> ProviderOrderResult:
+        # Idempotencia oficial: la misma clave CONVERGE a la misma orden.
         if idempotency_key in self._idempotency_seen:
             oid = self._idempotency_seen[idempotency_key]
             return self._order_result(oid)
+        if idempotency_key in self.duplicate_keys:
+            raise self._err(
+                409, "duplicate",
+                "This Idempotency-Key was already used with a different body.",
+            )
+        if self.fail_order_attempts > 0:
+            self.fail_order_attempts -= 1
+            raise self._err(500, "internal_error", "Simulated provider failure")
+        if self.fail_malformed_attempts > 0:
+            self.fail_malformed_attempts -= 1
+            # Cuerpo SIN envolvente oficial: HTML crudo, sin «code».
+            raise HProxyError(
+                "HProxy 502 (mock) [sin-codigo]: <html>502 Bad Gateway</html>",
+                status_code=502,
+                code="",
+                body={"raw": "<html>502 Bad Gateway</html>"},
+            )
         if self.fail_next_order:
             self.fail_next_order = False
-            raise HProxyError("Fallo simulado del proveedor", status_code=500, code="internal_error")
+            raise self._err(500, "internal_error", "Simulated provider failure")
 
         product = await self.get_product(product_id)
         if product is None:
-            raise ProductUnavailable("product_unavailable", code="product_unavailable")
+            raise self._err(409, "product_unavailable",
+                            f"Product {product_id} is not orderable", exc_cls=ProductUnavailable)
 
-        charge = self._unit_cost_cents(product_id, country=country or "USA", period_days=period_days or 30) * quantity
+        customer_unit = self._customer_unit_cents(
+            product_id, country=country or "USA", period_days=period_days or 30
+        )
+        order_amount = customer_unit * int(quantity)   # amountCents (crédito del cliente)
+        cost = self._unit_cost_cents(
+            product_id, country=country or "USA", period_days=period_days or 30
+        ) * int(quantity)                              # yourCostCents (nuestro balance)
+
+        # 409 price_changed OFICIAL: expected_amount_cents ≠ precio vigente.
+        # Nada se cobra y NO se crea orden; el cuerpo lleva el nuevo
+        # amountCents / unitPriceCents / quantity (docs/errors oficiales).
+        if (
+            product_id in self.price_changed_on
+            and idempotency_key not in self._price_changed_seen
+        ):
+            self._price_changed_seen.add(idempotency_key)
+            new_unit = int(self.price_changed_on[product_id])
+            self.price_door[product_id]["customer"] = new_unit  # pasa a ser el vigente
+            new_amount = new_unit * int(quantity)
+            raise ProviderPriceChanged(
+                "HProxy 409 (mock) [price_changed]: The order sent an expected_amount_cents "
+                "that no longer matches the price. Nothing was charged.",
+                status_code=409,
+                code="price_changed",
+                body={
+                    "error": "The order sent an `expected_amount_cents` that no longer matches "
+                             "the price. Nothing was charged; the body carries the current "
+                             "`amountCents`, `unitPriceCents` and `quantity`.",
+                    "code": "price_changed",
+                    "requestId": "mock-price-changed",
+                    "amountCents": new_amount,
+                    "unitPriceCents": new_unit,
+                    "quantity": int(quantity),
+                },
+            )
+
+        # 402 oficial: el crédito del cliente es corto (la orden corre como
+        # él y gasta SU crédito a precios de panel) — «Nothing half-charges».
+        if reseller_customer_id:
+            credit = self._customer_credit.get(reseller_customer_id, 0)
+            if credit < order_amount:
+                raise self._err(
+                    402, "customer_credit_insufficient",
+                    f"Customer credit is short ({credit} of {order_amount} cents).",
+                    exc_cls=CustomerCreditInsufficient,
+                )
+        if self.balance_cents < cost:
+            raise self._err(
+                402, "reseller_balance_insufficient",
+                "Reseller balance is short.",
+                exc_cls=InsufficientResellerBalance,
+            )
+
         if self.fail_uncertain:
-            # Resultado desconocido: la orden puede haberse creado pero no sabemos el estado
+            # Resultado desconocido: la orden SÍ se crea remotamente pero el
+            # cliente no recibe la respuesta (timeout).
             oid = f"ord_{uuid.uuid4().hex[:16]}"
             self._idempotency_seen[idempotency_key] = oid
             self._orders[oid] = {
@@ -512,13 +787,13 @@ class MockHProxyClient:
             }
             raise HProxyError("Timeout simulado con resultado desconocido", status_code=None, code="timeout")
 
-        if self.balance_cents < charge:
-            raise InsufficientResellerBalance(
-                "Saldo de revendedor insuficiente en mock", status_code=402,
-                code="reseller_balance_insufficient",
+        # Transacción única oficial: crédito del cliente (amountCents) +
+        # balance del revendedor (yourCostCents) — nada a medias.
+        self.balance_cents -= cost
+        if reseller_customer_id:
+            self._customer_credit[reseller_customer_id] = (
+                self._customer_credit.get(reseller_customer_id, 0) - order_amount
             )
-
-        self.balance_cents -= charge
         oid = f"ord_{uuid.uuid4().hex[:16]}"
         self._idempotency_seen[idempotency_key] = oid
         self._orders[oid] = {
@@ -529,7 +804,10 @@ class MockHProxyClient:
             "customer": reseller_customer_id,
             "country": country,
             "period_days": period_days,
-            "totalCents": charge,
+            "amountCents": order_amount,
+            "chargeCents": cost,
+            "expected_amount_cents": expected_amount_cents,
+            "idempotency_key": idempotency_key,
         }
         if product.shape == "per_gb":
             self._plans[f"pln_{oid[-12:]}"] = {
@@ -539,6 +817,7 @@ class MockHProxyClient:
                 "quantity": quantity,
                 "gbUsed": 0.0,
                 "gbLeft": float(quantity),
+                "customer": reseller_customer_id,
             }
         return self._order_result(oid)
 
@@ -596,10 +875,14 @@ class MockHProxyClient:
 
     def _order_result(self, order_id: str) -> ProviderOrderResult:
         o = self._orders[order_id]
+        amount = o.get("amountCents")
+        charge = o.get("chargeCents")
         return ProviderOrderResult(
             order_id=order_id,
             status=o["status"],
             status_is_final=o["status"] in {"completed", "failed", "refunded", "cancelled"},
-            total_cents=o.get("totalCents"),
-            raw={"mock": True},
+            amount_cents=amount if amount is not None else charge,
+            total_cents=amount if amount is not None else charge,
+            charge_cents=charge,
+            raw={"mock": True, "idempotency_key": o.get("idempotency_key")},
         )

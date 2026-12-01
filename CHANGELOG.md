@@ -2,6 +2,103 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.6.10] — 2026-12-01
+
+**Corrección integral del ciclo comercial HProxy** (contabilidad,
+aprovisionamiento e idempotencia), auditada contra la documentación y la
+spec OpenAPI OFICIALES del proveedor (hproxy.com/docs, /docs/proxy-api/reseller,
+/docs/proxy-api/products, /docs/proxy-api/orders, /docs/proxy-api/plans,
+/docs/proxy-api/webhooks, llms-full.txt y openapi.json). Resuelve el incidente
+real del pedido HJ-20261201-4A99 (residential-lite 1 GB, venta 100 c, pago
+NOWPayments 6204855078 finished) y todas las incompatibilidades confirmadas
+con la API. La integración NOWPayments (v1.6.9) NO se toca.
+
+### Causas raíz confirmadas del incidente
+1. **BUG-01 (409 price_changed)**: el aprovisionamiento enviaba
+   `expected_amount_cents = order.total_cents` — el PRECIO DE VENTA del bot
+   (100 c) — cuando el contrato oficial exige el `amountCents` de la
+   cotización del proveedor (el precio de PANEL a nuestros precios: 50 c).
+   HProxy respondía «The total is now $0.50» y rechazaba la orden sin cobrar.
+2. **BUG-02 (409 already_applied)**: el cliente HTTP leía el código máquina
+   del campo `error` del cuerpo de error. La envolvente oficial es
+   `{"error": <prosa humana>, "code": <código máquina>, "requestId": ...}`:
+   la prosa («This credit movement was already applied.») nunca coincidía con
+   `already_applied`, así que el reintento idempotente del crédito se
+   trataba como fallo y el pedido se quedaba en revisión.
+
+### Corregido
+- **Envolvente oficial de errores** (`app/integrations/hproxy/client.py`): el
+  código máquina se lee SIEMPRE de `body["code"]`; la prosa de `error` jamás
+  se convierte en código (solo tokens snake_case exactos legados). 429 con
+  `Retry-After` → `RateLimitedError`; 401/403 → `ProviderAuthError`.
+- **Excepciones tipadas** (`schemas.py`): `ProviderPriceChanged` (con
+  `new_amount_cents`/`new_unit_price_cents`/`new_quantity` del cuerpo
+  oficial), `CreditAlreadyApplied`, `CustomerCreditInsufficient`,
+  `RevokeExceedsCredit`, `ProviderAuthError`, `RateLimitedError`.
+- **expected_amount_cents correcto** (`orders.py`): se cotiza CON la cabecera
+  `X-Reseller-Customer-Id` y se envía el `amountCents` autoritativo — nunca
+  el precio de venta ni el coste. El precio histórico del pedido
+  (total_cents/cost_quote_cents) NUNCA se modifica.
+- **Crédito del cliente = SOLO el faltante** (BUG-04): se lee GET /customer
+  (creditCents) y se abona `max(0, amountCents − crédito actual)` con
+  request_id estable `grant-{number}`. La diferencia venta−comercial jamás
+  genera crédito reutilizable no previsto. El residual histórico queda
+  documentado (auditoría `provider.credit_skipped_residual`) y NO se revoca
+  automáticamente.
+- **409 already_applied** tratado como movimiento previamente aplicado de la
+  MISMA intención (request_id propio determinista), en el cliente Y en el
+  servicio; ningún otro 409 se interpreta como éxito (duplicate → clave
+  versionada persistida y auditada, una sola vez).
+- **409 price_changed** (BUG-03): re-cotización autoritativa + revalidación
+  de política comercial + reintento LIMITADO (máx. 2 correcciones) SOLO si el
+  nuevo importe es compatible con lo pagado (importe ≤ pagado y margen según
+  política). Si sube el importe ya abonado, se completa el faltante con un
+  movimiento NUEVO y versionado (`grant-{number}-pN`). Sin extraer importes
+  de textos de error; sin eliminar `expected_amount_cents`.
+- **Contabilidad** (BUG-04): el asiento de coste usa el `yourCostCents`
+  verificado al aprovisionar (`provider_cost_cents`), no el `amountCents`
+  comercial (que debita el CRÉDITO del cliente). Nuevas columnas
+  `orders.provider_amount_cents` y `orders.provider_cost_cents`
+  (migración 0004, NULLable y NO destructiva; importes históricos intactos).
+- **Idempotencia integral** (BUG-05): `provider_transactions` deduplicado por
+  (provider, kind, external_ref); reintento único inmediato con la MISMA
+  Idempotency-Key ante resultado incierto (timeout/5xx — convergencia
+  oficial); persistencia de clave, importes y estado en cada etapa;
+  recuperaciones simultáneas resueltas por transición atómica (un ganador).
+- **Reversión oficial** (BUG-02/BUG-04): los reembolsos revocan el crédito
+  REALMENTE abonado (sumatorio de `credit_grant`) con `direction=revoke` y
+  request_id estable `revoke-{number}`; `revoke_exceeds_credit` se propaga
+  tipado con la cifra restante que nombra el proveedor.
+- **Diagnósticos administrativos** (BUG-07): `customer_credit_insufficient`
+  y `reseller_balance_insufficient` con lectura GET /customer, faltante
+  exacto y aviso explícito de que NO se pide otro pago al cliente.
+- **Mock fiel a la API oficial** (`mock.py`): envolvente {error, code,
+  requestId}, amountCents ≠ yourCostCents ≠ listCents ≠ marginCents (panel
+  50/GB, coste 40/GB, lista 55/GB), crédito del cliente exigido por la orden,
+  409 reales (already_applied / price_changed con cuerpo oficial / duplicate /
+  revoke_exceeds_credit), door de precios por instancia.
+- **Panel admin** (BUG-08): la vista de incidencia muestra importe comercial,
+  coste, orden remota y su estado, para recuperar pedidos en revisión con
+  información completa.
+
+### Añadido
+- **Cliente**: `GET /customer` (perfil + creditCents del cliente final) y
+  `GET /orders?limit&offset` (historial paginado oficial, diagnóstico de
+  recuperación). Parseo oficial `billingType`, `marginCents`.
+- **Pruebas**: `tests/integration/test_v1610_regressions.py` — 20 casos de
+  regresión comercial (los 20 exigidos, incluida la regresión EXACTA del
+  incidente) + 9 pruebas unitarias nuevas del cliente contra cuerpos
+  oficiales. Suite completa: 339 passed, 1 skipped.
+
+### Conservado sin cambios
+- NOWPayments v1.6.9 (facturas alojadas, moneda libre, API Key + IPN Secret,
+  callback por factura, HTTP con IP pública, conciliación, recuperación por
+  payment_id). Sin JWT, sin correo/contraseña, sin moneda fija, sin dominios
+  obligatorios, sin nuevas configuraciones de red.
+- Catálogo, productos y experiencia de usuario.
+- `admin_retry_provisioning` (reintento con la MISMA Idempotency-Key) y la
+  recuperación manual de pagos antiguos (adjuntar payment_id verificado).
+
 ## [1.6.9] — 2026-12-01
 
 **Notificaciones NOWPayments automáticas con el mecanismo exacto de BotUlp**:

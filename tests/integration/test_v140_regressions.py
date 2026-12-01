@@ -133,12 +133,23 @@ async def test_price_door_fallido_deja_pendiente_no_cero(env):
 
 
 async def test_unitario_y_total_no_se_confunden(env):
-    """quote: unitPriceCents ≠ amountCents·quantity (unitario vs total)."""
+    """quote: unitario ≠ totales; y v1.6.10: coste ≠ importe comercial.
+
+    SIN cabecera de cliente: yourCostCents=200 (40×5, nuestro coste) y
+    amountCents=listCents=275 (55×5, precio propio de la orden). CON la
+    cabecera del cliente: amountCents=250 (50×5, precio de PANEL — la fuente
+    del expected_amount_cents oficial, BUG-01).
+    """
     q = await env.hp.quote_price("residential-lite", 5)
-    assert q.unit_cents == 40          # unitario
-    assert q.total_cents == 200        # total = unitario × cantidad
-    assert q.amount_cents == 200
+    assert q.unit_cents == 40          # unitario (coste)
+    assert q.total_cents == 200        # total coste = unitario × cantidad
+    assert q.amount_cents == 275       # sin cliente: precio propio de la orden (list×qty)
+    assert q.list_cents == 275
     assert q.billing_type == "payg"
+    q_cliente = await env.hp.quote_price("residential-lite", 5, reseller_customer_id="tg-550")
+    assert q_cliente.order_amount_cents == 250   # importe comercial (panel)
+    assert q_cliente.total_cents == 200          # el coste NO cambia
+    assert q_cliente.margin_cents == 50
     # La orden guarda AMBOS: precio de venta unitario y coste total.
     user = await make_user(env, 550)
     await seed_catalog(env)

@@ -190,6 +190,14 @@ class Order(Base):
     provider_order_id: Mapped[str | None] = mapped_column(String(64), index=True)
     provider_status: Mapped[str | None] = mapped_column(String(24))
     idempotency_key: Mapped[str | None] = mapped_column(String(64), unique=True)
+    # v1.6.10 (BUG-01/BUG-04): importes del proveedor SEPARADOS del precio
+    # histórico de venta (total_cents/cost_quote_cents NUNCA se modifican).
+    # - provider_amount_cents: amountCents oficial de la orden HProxy — el
+    #   débito al CRÉDITO del cliente final a nuestros precios de panel.
+    # - provider_cost_cents: yourCostCents verificado al aprovisionar — el
+    #   débito a NUESTRO balance de revendedor (fuente del asiento de coste).
+    provider_amount_cents: Mapped[int | None] = mapped_column(Integer)
+    provider_cost_cents: Mapped[int | None] = mapped_column(Integer)
     result: Mapped[dict | None] = mapped_column(JSONType())      # entrega (cifrada si hay DATA_ENCRYPTION_KEY)
     failure_reason: Mapped[str | None] = mapped_column(Text)
     review_reason: Mapped[str | None] = mapped_column(Text)

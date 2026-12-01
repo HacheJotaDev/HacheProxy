@@ -31,11 +31,26 @@ Al aprovisionar se re-cotiza contra el proveedor. Si el costo vigente supera
 pedido pasa a `review` y el admin decide (reintento si acepta el nuevo costo, o reembolso
 que revoca el crédito del cliente en HProxy).
 
+v1.6.10 (contratos oficiales): un 409 `price_changed` de POST /orders (nada
+cobrado, nada creado) se gestiona SOLO: re-cotización autoritativa CON la
+cabecera del cliente (`amountCents`), revalidación de la política comercial y
+reintento LIMITADO (máx. 2 correcciones por pasada) únicamente si el nuevo
+importe es compatible con lo ya pagado (importe ≤ pagado y margen según
+política). Si el importe sube por encima de lo abonado, se completa el
+faltante con un movimiento nuevo y versionado (`grant-{number}-pN`); si el
+nuevo importe/coste incumple la política, el pedido va a revisión humana con
+las cifras exactas. El precio pagado por el cliente NUNCA se modifica ni se
+le exige otro pago.
+
 ## 5. Saldo insuficiente del proveedor (402 reseller_balance_insufficient)
 
 El pedido pasa a revisión con alerta explícita al admin. Acción: recargar el balance en
 HProxy y usar «Reintentar aprovisionamiento» (misma Idempotency-Key → sin doble cobro).
 El conciliador también alerta al cruzar el umbral de saldo y al restaurarse.
+v1.6.10 distingue además `402 customer_credit_insufficient` (crédito del
+CLIENTE final corto): revisión con diagnóstico de GET /customer (crédito,
+importe necesario y faltante); el pago original verificado no se toca y jamás
+se pide otro pago — continúa desde la etapa pendiente con el abono idempotente.
 
 ## 6. Fallo o resultado incierto al crear la orden en HProxy
 
@@ -86,3 +101,36 @@ en el siguiente ciclo.
 v1 registra y traza el reembolso, pero la **ejecución** del reembolso en NOWPayments es
 manual (desde el panel de NOWPayments) — así se evitan movimientos automáticos de dinero
 con resultado incierto. Queda documentado como mejora futura (API de payouts).
+
+## 14. Recuperación de pedidos antiguos en revisión por errores de aprovisionamiento (v1.6.10)
+
+Los pedidos pagados y verificados que quedaron en `review` por los errores de
+v1.6.9 (409 price_changed por `expected_amount_cents` equivocado, 409
+already_applied del crédito tratado como fallo) se recuperan SIN nuevo pago,
+SIN factura nueva y SIN tocar la base de datos a mano:
+
+**Procedimiento desde Telegram (admin):**
+1. `/admin` → **Incidencias** → localizar el pedido (p. ej. `HJ-20261201-4A99`).
+   La vista muestra: total de venta (histórico), importe comercial/coste de
+   HProxy si ya se aprovisionó, la orden remota y su estado, y el motivo.
+2. Pulsar **«🔁 Reintentar aprovisionamiento»**. El flujo v1.6.10:
+   - re-cotiza el coste (yourCostCents) y el importe comercial (amountCents
+     con la cabecera del cliente);
+   - revalida la política comercial (importe ≤ pagado + margen);
+   - lee el crédito real del cliente (GET /customer) y abona SOLO el faltante
+     con el request_id estable `grant-{número}` (si el abono histórico ya
+     cubre, lo reconoce y NO duplica el movimiento aunque el proveedor
+     responda 409 already_applied);
+   - crea la orden con la MISMA Idempotency-Key y el `expected_amount_cents`
+     oficial (convergencia: si la orden remota ya existía, se reutiliza).
+3. El pedido pasa a `provisioning` y se completa con la entrega habitual; el
+   pago original y todos los importes históricos quedan intactos y cada paso
+   queda en auditoría (`order.admin_retry`, `provider.credit_grant`,
+   `provider.credit_skipped_residual`, `order.provisioning_started`).
+4. Si el reintento vuelve a detenerse (p. ej. saldo del revendedor
+   insuficiente), el motivo nuevo es preciso y el pedido sigue recuperable
+   repitiendo el paso 2 tras resolver la causa.
+
+El conciliador complementa esto: los pedidos en `provisioning` demorados se
+pollean contra GET /orders/{id} cada ciclo y completan solos cuando el
+proveedor termina la orden.

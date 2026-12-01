@@ -8,10 +8,16 @@ from app.db.models import LedgerEntry, Order, Payment, ProviderTransaction
 
 @pytest.mark.asyncio
 async def test_provider_failure_goes_to_review_no_blind_retry(env):
+    """Fallos persistentes del proveedor → revisión tras el reintento único.
+
+    v1.6.10 (BUG-05/BUG-07): un 5xx es un resultado INCIERTo — se reintent
+    UNA vez inmediata con la MISMA Idempotency-Key (convergencia oficial).
+    Si vuelve a fallar, revisión: sin claves nuevas, sin compras a ciegas.
+    """
     from tests.conftest import make_paid_order, make_user, seed_catalog
 
     await seed_catalog(env)
-    env.hp.fail_next_order = True
+    env.hp.fail_order_attempts = 5  # fallo persistente: también el reintento único falla
     user = await make_user(env, 500)
     invoice_id, outcome = await make_paid_order(env, user, quantity=5, enable_live=True)
     assert outcome["status"] == "processed"
@@ -23,12 +29,42 @@ async def test_provider_failure_goes_to_review_no_blind_retry(env):
         # El dinero del cliente no se pierde: el crédito quedó abonado y hay alerta
         grants = [t for t in env.hp._credit_movements.values() if t["direction"] == "grant"]
         assert len(grants) == 1
+        # Nada se compró a ciegas: ninguna orden remota ni clave nueva.
+        assert len(env.hp._orders) == 0
         assert any("error de proveedor" in m.lower() for m in env.notifier.admin_messages)
 
 
 @pytest.mark.asyncio
+async def test_transient_500_recovers_with_same_idempotency_key(env):
+    """Un 5xx TRANSITORIO se recupera solo: reintento único con la misma
+    Idempotency-Key converge y el aprovisionamiento continúa (BUG-05).
+    """
+    from tests.conftest import make_paid_order, make_user, seed_catalog
+
+    await seed_catalog(env)
+    env.hp.fail_order_attempts = 1  # un solo fallo: el reintento único entra
+    user = await make_user(env, 501)
+    invoice_id, outcome = await make_paid_order(env, user, quantity=5, enable_live=True)
+    assert outcome["status"] == "processed"
+
+    async with env.sm() as session:
+        order = (await session.execute(select(Order))).scalar_one()
+        assert order.status == "completed"
+        assert order.provider_order_id
+        # Una única intención comercial: una sola orden remota.
+        assert len(env.hp._orders) == 1
+
+
+@pytest.mark.asyncio
 async def test_uncertain_outcome_retry_uses_same_idempotency_key(env):
-    """Resultado incierto → revisión; el reintento usa la MISMA Idempotency-Key."""
+    """Resultado incierto (timeout con orden ya creada) → el reintento único
+    con la MISMA Idempotency-Key CONVERGE a la orden remota existente.
+
+    v1.6.10: el pedido continúa desde la etapa pendiente (provisioning,
+    provider_order_id persistido) y el conciliador la completa con polling;
+    el asiento de coste usa el yourCostCents verificado (200 = 40c×5),
+    jamás el amountCents comercial (BUG-04).
+    """
     from tests.conftest import make_paid_order, make_user, seed_catalog
 
     await seed_catalog(env)
@@ -39,33 +75,20 @@ async def test_uncertain_outcome_retry_uses_same_idempotency_key(env):
 
     async with env.sm() as session:
         order = (await session.execute(select(Order))).scalar_one()
-        assert order.status == "review"
+        # La respuesta se perdió, pero el reintento único con la MISMA clave
+        # converge a la orden ya creada: provisioning continúa.
+        assert order.status == "provisioning"
         key_used = list(env.hp._idempotency_seen.keys())
         assert key_used == [order.idempotency_key]
-        # La orden SÍ se creó en el proveedor (resultado incierto): existe en el mock
+        # La orden SÍ se creó en el proveedor (resultado incierto): una sola.
         assert len(env.hp._orders) == 1
         provider_order_id = next(iter(env.hp._orders.keys()))
-
-    # Admin reintenta: misma clave → el proveedor devuelve la MISMA orden, sin doble cobro.
-    # El resultado incierto quedó en "processing": pasa a provisioning y el conciliador
-    # completa con polling cuando el proveedor termina.
-    async with env.sm() as session:
-        bundle = env.container.bundle(session)
-        order = (await session.execute(select(Order))).scalar_one()
-        ok = await bundle.orders.admin_retry_provisioning(order, admin_id=999)
-        await session.commit()
-    assert ok is True
-    async with env.sm() as session:
-        order = (await session.execute(select(Order))).scalar_one()
-        assert order.status == "provisioning"
         assert order.provider_order_id == provider_order_id
-        assert len(env.hp._orders) == 1  # no se creó una segunda orden
         # el cobro al balance aún no ocurrió (la orden del proveedor sigue en proceso)
         assert env.hp.balance_cents == 50_000
 
     # El proveedor termina la orden → el polling la completa
     env.hp._orders[provider_order_id]["status"] = "completed"
-    env.hp._orders[provider_order_id]["totalCents"] = 100
     async with env.sm() as session:
         bundle = env.container.bundle(session)
         order = (await session.execute(select(Order))).scalar_one()
@@ -75,13 +98,14 @@ async def test_uncertain_outcome_retry_uses_same_idempotency_key(env):
         order = (await session.execute(select(Order))).scalar_one()
         assert order.status == "completed"
         assert order.provider_order_id == provider_order_id
-        # Un solo cargo al costo en el libro contable
+        assert order.provider_cost_cents == 200  # yourCostCents verificado
+        # Un solo cargo al costo en el libro contable — por el COSTE real
         from app.db.models import LedgerEntry
 
         cost_entries = (await session.execute(
             select(LedgerEntry).where(LedgerEntry.entry_type == "cost")
         )).scalars().all()
-        assert len(cost_entries) == 1 and cost_entries[0].debit_cents == 100
+        assert len(cost_entries) == 1 and cost_entries[0].debit_cents == 200
 
 
 @pytest.mark.asyncio
@@ -179,14 +203,21 @@ async def test_price_drift_within_tolerance_proceeds(env):
 
 @pytest.mark.asyncio
 async def test_admin_refund_revokes_credit(env):
+    """Reembolso de un pedido EN REVISIÓN (crédito abonado, no consumido): la
+    reversión oficial direction=revoke con request_id estable devuelve el
+    importe REALMENTE abonado (250 = faltante del importe comercial), no el
+    precio de venta (BUG-02/BUG-04).
+    """
     from tests.conftest import make_paid_order, make_user, seed_catalog
 
     await seed_catalog(env)
+    env.hp.fail_order_attempts = 5  # aprovisionamiento falla → revisión, crédito ya abonado
     user = await make_user(env, 550)
     invoice_id, _ = await make_paid_order(env, user, quantity=5, enable_live=True)
     async with env.sm() as session:
         bundle = env.container.bundle(session)
         order = (await session.execute(select(Order))).scalar_one()
+        assert order.status == "review"
         ok = await bundle.orders.admin_cancel_and_revoke(order, admin_id=999, reason="prueba")
         await session.commit()
     assert ok is True
@@ -195,6 +226,40 @@ async def test_admin_refund_revokes_credit(env):
         assert order.status == "refunded"
         revokes = [t for t in env.hp._credit_movements.values() if t["direction"] == "revoke"]
         assert len(revokes) == 1
+        assert revokes[0]["amount_cents"] == -250  # el faltante abonado, no los 400 de venta
+        assert env.hp._customer_credit["tg-550"] == 0
+        refunds = (await session.execute(
+            select(LedgerEntry).where(LedgerEntry.entry_type == "refund")
+        )).scalars().all()
+        assert len(refunds) == 1
+
+
+@pytest.mark.asyncio
+async def test_admin_refund_of_completed_order_hits_revoke_exceeds_credit(env):
+    """Reembolso de un pedido COMPLETADO: el crédito ya fue consumido por la
+    orden remota → el proveedor responde 409 revoke_exceeds_credit (oficial).
+    Se maneja con diagnóstico al admin y el reembolso local queda registrado;
+    NUNCA se revoca a ciegas ni se recalcula.
+    """
+    from tests.conftest import make_paid_order, make_user, seed_catalog
+
+    await seed_catalog(env)
+    user = await make_user(env, 551)
+    invoice_id, _ = await make_paid_order(env, user, quantity=5, enable_live=True)  # completado
+    async with env.sm() as session:
+        bundle = env.container.bundle(session)
+        order = (await session.execute(select(Order))).scalar_one()
+        assert order.status == "completed"
+        assert env.hp._customer_credit["tg-551"] == 0  # la orden consumió el crédito
+        ok = await bundle.orders.admin_cancel_and_revoke(order, admin_id=999, reason="post-entrega")
+        await session.commit()
+    assert ok is True
+    async with env.sm() as session:
+        order = (await session.execute(select(Order))).scalar_one()
+        assert order.status == "refunded"
+        revokes = [t for t in env.hp._credit_movements.values() if t["direction"] == "revoke"]
+        assert revokes == []  # el proveedor rechazó: nada consumible que revocar
+        assert any("revoke_exceeds_credit" in m for m in env.notifier.admin_messages)
         refunds = (await session.execute(
             select(LedgerEntry).where(LedgerEntry.entry_type == "refund")
         )).scalars().all()

@@ -6,6 +6,7 @@ from tests.conftest import seed_catalog
 from sqlalchemy import select
 
 from app.db.models import Product
+from app.integrations.hproxy import HProxyError
 from app.services.reports import export_ledger_csv, export_orders_csv
 
 
@@ -67,7 +68,12 @@ async def test_catalog_sync_is_idempotent_and_detects_removal(env):
 
 @pytest.mark.asyncio
 async def test_mock_order_idempotency(env):
-    """Misma Idempotency-Key → misma orden, un solo cobro."""
+    """Misma Idempotency-Key → misma orden, un solo cobro (modelo oficial).
+
+    v1.6.10: la orden sin cliente corre para NUESTRA cuenta (débito directo
+    al balance por yourCostCents); con cliente exige SU crédito
+    (402 customer_credit_insufficient tipado si es corto).
+    """
     async with env.sm() as session:
         r1 = await env.hp.create_order(product_id="residential-lite", quantity=5,
                                        idempotency_key="ord-test-1")
@@ -88,10 +94,38 @@ async def test_mock_order_idempotency(env):
 
 
 @pytest.mark.asyncio
+async def test_mock_order_con_cliente_exige_su_credito(env):
+    """v1.6.10 (modelo monetario oficial): la orden corre COMO el cliente y
+    debita SU crédito (amountCents a precios de panel); corto → 402 tipado.
+    """
+    from app.integrations.hproxy import CustomerCreditInsufficient
+
+    with pytest.raises(CustomerCreditInsufficient) as exc_info:
+        await env.hp.create_order(product_id="residential-lite", quantity=5,
+                                  idempotency_key="ord-test-4", reseller_customer_id="tg-cx")
+    assert exc_info.value.code == "customer_credit_insufficient"
+    # Envolvente oficial {error, code, requestId}
+    assert exc_info.value.body["code"] == "customer_credit_insufficient"
+    # Abono suficiente → la orden procede: crédito −250 (50c/GB × 5), balance −200 (coste).
+    await env.hp.grant_customer_credit(250, "grant-cx", "tg-cx")
+    r = await env.hp.create_order(product_id="residential-lite", quantity=5,
+                                  idempotency_key="ord-test-5", reseller_customer_id="tg-cx")
+    assert r.amount_cents == 250
+    assert env.hp._customer_credit["tg-cx"] == 0
+    assert env.hp.balance_cents == 50_000 - 200  # solo el coste de esta orden (40c/GB × 5)
+
+
+@pytest.mark.asyncio
 async def test_mock_credit_idempotent(env):
+    """v1.6.10 (semántica oficial): repetir request_id responde 409
+    already_applied con la envolvente oficial — el movimiento NO se duplica.
+    """
     r1 = await env.hp.grant_customer_credit(2500, "pay_1", "tg-1")
-    r2 = await env.hp.grant_customer_credit(2500, "pay_1", "tg-1")  # mismo request_id
-    assert r2.get("status") == "already_applied"
+    assert r1["customer"]["creditCents"] == 2500
+    with pytest.raises(HProxyError) as exc_info:
+        await env.hp.grant_customer_credit(2500, "pay_1", "tg-1")  # mismo request_id
+    assert exc_info.value.code == "already_applied"
+    assert exc_info.value.body["error"] == "This credit movement was already applied."
     assert env.hp._customer_credit["tg-1"] == 2500  # no se duplica
     with pytest.raises(ValueError):
         await env.hp.grant_customer_credit(999_999_00, "pay_2", "tg-1")  # límite $5,000
