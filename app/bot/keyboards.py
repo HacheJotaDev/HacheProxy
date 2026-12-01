@@ -247,10 +247,10 @@ def confirm_keyboard(product_id: int) -> InlineKeyboardMarkup:
 
 
 def invoice_keyboard(order_id: int, pay_url: str | None = None) -> InlineKeyboardMarkup:
-    """v1.5.0: factura estilo BotUlp (interfaz de facturas alojadas).
+    """Factura estilo BotUlp (interfaz de facturas alojadas).
 
-    - 💳 Pagar ahora (URL de la factura alojada; en pago directo no hay
-      página: los datos de pago van en el propio mensaje).
+    v1.6.0: la factura alojada es el ÚNICO formato de pago, así que
+    «💳 Pagar ahora» (enlace individual de NOWPayments) está SIEMPRE.
     - 🔄 Ya pagué (verificación contra NOWPayments) | 🔁 Cambiar plan.
     - ❌ Cancelar pago · 📞 Soporte · « Volver al menú.
     """

@@ -64,20 +64,6 @@ class PaymentAuthError(PaymentError):
         super().__init__(message)
 
 
-class MinAmountError(PaymentError):
-    pass
-
-
-class CurrencyRequiredError(PaymentError):
-    """Sin PUBLIC_BASE_URL no hay IPN: el pago directo exige moneda explícita.
-
-    v1.2.0: una factura alojada solo revela su payment_id por webhook; sin
-    dominio público el pago se hace por dirección directa (POST /payment),
-    que sí devuelve payment_id consultable. «Moneda automática» no es posible
-    en ese modo y se pide elegir una.
-    """
-
-
 class PaymentsDisabledError(PaymentError):
     """La tienda está en pre-activación: no se aceptan pagos reales.
 
