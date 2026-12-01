@@ -291,7 +291,7 @@ async def test_navegacion_completa_con_salida_ruta_per_gb(env, monkeypatch):
         ("Comprar proxies", "Elige una categoría"),
         ("Residencial", "Elige un producto"),
         ("Residencial Lite", "Residencial Lite"),
-        ("Elegir cantidad", "Cantidad"),
+        ("Elegir cantidad", "cantidad"),
         ("Cotizar", "Resumen del pedido"),
     ]
     for boton, fragmento in pasos:
@@ -334,7 +334,7 @@ async def test_navegacion_completa_con_salida_ruta_per_ip(env, monkeypatch):
     # Pantalla de periodos: v1.5.0 también con salida al menú.
     assert client.has_button("Volver al menú")
     await client.press("30 días")
-    assert "Cantidad" in client.text()
+    assert "cantidad" in client.text().lower()
     await client.press("+")
     await client.press("Cotizar")
     assert "Resumen del pedido" in client.text()

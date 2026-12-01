@@ -593,7 +593,7 @@ class OrderService:
                 note=f"HJ order {order.number}",
             )
             already = bool(isinstance(result, dict) and result.get("already_applied"))
-        except CreditAlreadyApplied as exc:
+        except CreditAlreadyApplied:
             # Defensa en profundidad (el cliente real ya lo convierte): si el
             # request_id de ESTA intención ya está aplicado, es éxito
             # idempotente — nunca un fallo y nunca un request_id nuevo.
@@ -929,7 +929,22 @@ class OrderService:
 
     # ---------------------------------------------------------------- regeneración de líneas
 
-    async def generate_lines(self, order: Order, plan_id: str, country: str, count: int, sticky_minutes: int = 10) -> dict:
+    async def generate_lines(
+        self,
+        order: Order,
+        plan_id: str,
+        country: str | None,
+        count: int,
+        sticky_minutes: int | None = None,
+    ) -> dict:
+        """Genera líneas de proxy desde el plan del pedido.
+
+        v1.6.11 (contrato oficial de generación): `country=None` = rotación
+        global (el campo se omite en el cuerpo) y `sticky_minutes=None` =
+        línea ROTATIVA (la IP cambia en cada petición; `stickyMinutes` se
+        omite). Antes se enviaba siempre `stickyMinutes=10`: ninguna línea
+        «rotativa» rotaba de verdad.
+        """
         user = await self.session.get(User, order.user_id)
         data = await self.hproxy.generate_lines(
             plan_id, count=count, country=country, sticky_minutes=sticky_minutes,
@@ -943,6 +958,7 @@ class OrderService:
         history.append(
             {
                 "plan_id": plan_id, "country": country, "count": count,
+                "sticky": bool(sticky_minutes),
                 "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             }
         )
@@ -954,7 +970,8 @@ class OrderService:
             self.session, "delivery.lines_generated",
             actor_type="client", actor_id=user.telegram_id if user else None,
             entity_type="order", entity_id=order.id,
-            data={"plan_id": plan_id, "country": country, "count": count},
+            data={"plan_id": plan_id, "country": country, "count": count,
+                  "sticky": bool(sticky_minutes)},
         )
         return {"lines": lines, "raw": data}
 

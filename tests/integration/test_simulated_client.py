@@ -118,7 +118,7 @@ async def test_compra_per_gb_completa_y_cancelacion_de_pedido(env, monkeypatch):
     await client.press("Residencial Lite")
     assert "Residencial Lite" in client.text()
     await client.press("Elegir cantidad")
-    assert "Cantidad" in client.text()
+    assert "cantidad" in client.text().lower()
 
     # Controles de cantidad funcionan y el indicador no contiene HTML (BUG-105)
     await client.press("+")
@@ -175,7 +175,7 @@ async def test_compra_per_ip_pais_periodo_y_cancelacion_en_cada_paso(env, monkey
     await client.press("DEU")
     assert "Periodo" in client.text()
     await client.press("30 días")
-    assert "Cantidad" in client.text()
+    assert "cantidad" in client.text().lower()
     await client.press("Cotizar")
     assert "Resumen del pedido" in client.text()
     assert "DEU" in client.text()
@@ -201,8 +201,9 @@ async def test_compra_per_ip_pais_periodo_y_cancelacion_en_cada_paso(env, monkey
     assert "cancelada" in client.text().lower()
 
 
-async def test_cantidad_manual_valida_e_invalida(env, monkeypatch):
-    """Entrada por texto: valores fuera de rango rechazados; válido llega a cotización."""
+async def test_cantidad_por_botones_y_guia_si_teclean(env, monkeypatch):
+    """v1.6.11: la cantidad se elige SOLO con botones (paquetes predefinidos);
+    si el usuario teclea texto recibe una guía y el flujo no se rompe."""
     await seed_catalog(env)
     client = await make_client(env, monkeypatch, 333)
     await client.start()
@@ -211,11 +212,26 @@ async def test_cantidad_manual_valida_e_invalida(env, monkeypatch):
     await client.press("Residencial Lite")
     await client.press("Elegir cantidad")
 
-    await client.send("abc")
-    assert "Escribe un número" in client.text()
+    # Paquetes predefinidos presentes (1/5/10/25/50/100 GB)
+    assert client.has_button("1 GB") and client.has_button("100 GB")
+    assert "cantidad" in client.text().lower()
+
+    # Elegir el paquete de 5 GB por botón y cotizar: sin escribir nada
+    await client.press("5 GB")
+    assert client.has_button("✓ 5 GB")
+    await client.press("Cotizar")
+    assert "Resumen del pedido" in client.text()
+
+    # Nuevo intento: teclear texto NO procesa cantidad — solo guía amable
+    await client.press("Cancelar")
+    await client.press("Comprar proxies")
+    await client.press("Residencial")
+    await client.press("Residencial Lite")
+    await client.press("Elegir cantidad")
     await client.send("999")
-    assert "máxima" in client.text().lower()
-    await client.send("5")
+    assert "No hace falta escribir nada" in client.text()
+    # La pantalla de cantidad sigue activa: se puede cotizar por botones
+    await client.press("Cotizar")
     assert "Resumen del pedido" in client.text()
 
 
@@ -467,12 +483,32 @@ async def test_pedido_pagado_aparece_en_productos_y_historial(env, monkeypatch):
     assert "Entrega del pedido" in client.text()
     assert client.has_button("Generar líneas")
 
-    # Generación de líneas: país → cantidad válida
+    # Generación de líneas (v1.6.11, TODO POR BOTONES y stateless):
+    # tipo (por país) → país (US) → sesión (IP fija) → cantidad (presets)
     await client.press("Generar líneas")
+    assert "¿Cómo quieres tus líneas?" in client.text()
+    await client.press("Por país")
     assert "Elige el país" in client.text()
     await client.press("US")
-    assert "1–20" in client.text()
-    await client.send("3")
-    # La entrega llega como mensaje propio y luego el aviso de nuevas líneas
+    assert "Comportamiento de la IP" in client.text()
+    assert "US" in client.text()
+    await client.press("IP fija")
+    assert "Cuántas líneas" in client.text()
+    # La entrega llega como pantalla propia con la configuración elegida
+    await client.press("5")
     assert client.visible("Líneas generadas")
+    assert "US" in client.text()
+    assert "IP fija" in client.text()
+
+    # Regeneración en modo ROTATIVA GLOBAL: sin país, IP cambiante
+    await client.press("Mis proxies")
+    await client.press("HJ-")
+    await client.press("Generar líneas")
+    await client.press("Rotativa")
+    assert "Comportamiento de la IP" in client.text()
+    await client.press("IP cambiante")
+    await client.press("3")
+    assert client.visible("Líneas generadas")
+    assert "rotativa global" in client.text()
+    assert "IP cambiante" in client.text()
 

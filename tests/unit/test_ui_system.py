@@ -57,6 +57,12 @@ def _all_buttons():
         "order_status_keyboard(con página)": keyboards.order_status_keyboard(3, pay_url="https://example.com/i"),
         "generate_country_keyboard": keyboards.generate_country_keyboard(3),
         "delivery_keyboard": keyboards.delivery_keyboard(3, True),
+        "delivery_keyboard(sin plan)": keyboards.delivery_keyboard(3, False),
+        "delivery_entry_keyboard": keyboards.delivery_entry_keyboard(3),
+        "delivery_sticky_keyboard(rot)": keyboards.delivery_sticky_keyboard(3, "rot"),
+        "delivery_sticky_keyboard(country US)": keyboards.delivery_sticky_keyboard(3, "country", "US"),
+        "delivery_count_keyboard(rotativa)": keyboards.delivery_count_keyboard(3, "rot"),
+        "delivery_count_keyboard(pais fija)": keyboards.delivery_count_keyboard(3, "country", "US", "fix"),
     }
     out = []
     for origin, markup in factories.items():
@@ -156,6 +162,8 @@ def test_textos_de_pantalla_dentro_del_limite():
         fmt_delivery(order, {"kind": "proxies", "proxies": [
             {"host": "10.0.0.1", "port": 8000, "user": "u", "pass": "p"}] * 10}),
         fmt_lines([f"host:port:user:pass{i}" for i in range(20)], "US"),
+        fmt_lines(["host:port:user:pass"], "rotativa", "IP cambiante"),
+        fmt_lines([], "rotativa"),
     ]
     for screen in screens:
         assert 0 < len(screen) <= TELEGRAM_MESSAGE_LIMIT, screen[:80]

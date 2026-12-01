@@ -209,16 +209,20 @@ def fmt_delivery(order: Order, result: dict | None) -> str:
         return header + "\nEl pedido no tiene entrega registrada todavía."
     kind = result.get("kind")
     if kind == "plan":
-        lines = [header, f"Plan activo · {order.quantity} {esc(order.unit_label)}"]
-        if result.get("gb_left") is not None:
-            lines.append(f"· GB restantes: {result['gb_left']}")
-        lines.append(f"· Plan: <code>{esc(result.get('plan_id') or 'pendiente')}</code>")
-        if result.get("note"):
-            lines.append(f"· {esc(result['note'])}")
+        lines = [header, "", box("⚡ Plan activo", [
+            f"Producto: {order.quantity} {esc(order.unit_label)}",
+            f"GB restantes: {result['gb_left']}" if result.get("gb_left") is not None else "GB: sincronizando",
+            f"Plan: <code>{esc(result.get('plan_id') or 'pendiente')}</code>",
+        ] + ([f"Nota: {esc(result['note'])}"] if result.get("note") else []))]
+        lines += [
+            "",
+            "🔑 <i>Genera tus líneas cuando quieras: es gratis y repetible; "
+            "solo se consume tráfico al usarlas.</i>",
+        ]
         return "\n".join(lines)
     if kind == "proxies":
         proxies = result.get("proxies") or []
-        lines = [header, "<b>IPs dedicadas entregadas</b>", ""]
+        lines = [header, "", "<b>🌐 IPs dedicadas entregadas</b>", ""]
         for p in proxies[:10]:
             lines.append(
                 f"<code>{esc(p.get('host'))}:{esc(p.get('port'))}:{esc(p.get('user'))}:{esc(p.get('pass'))}</code>"
@@ -227,16 +231,33 @@ def fmt_delivery(order: Order, result: dict | None) -> str:
             lines.append(f"… y {len(proxies) - 10} más.")
         return "\n".join(lines)
     if kind == "pending_delivery":
-        return header + "\nEntrega en preparación; recibirás una notificación cuando esté lista."
+        return header + "\n⏳ Entrega en preparación; recibirás una notificación cuando esté lista."
     return header + "\n<pre>" + esc(str(result)[:1500]) + "</pre>"
 
 
-def fmt_lines(lines: list, country: str) -> str:
+def fmt_lines(lines: list, label: str = "", sticky_note: str = "") -> str:
+    """v1.6.11: entrega de líneas con su configuración (tipo y sesión).
+
+    `label` es «rotativa» (rotación global) o el código del país;
+    `sticky_note` describe el comportamiento («IP fija» / «IP cambiante").
+    Las líneas van en un bloque <pre> para copiar con un toque."""
     if not lines:
-        return "No se generaron líneas. Inténtalo de nuevo."
+        return "⚠️ No se generaron líneas. Inténtalo de nuevo."
     body = "\n".join(
         line if isinstance(line, str) else
         f"{line.get('host')}:{line.get('port')}:{line.get('user')}:{line.get('pass')}"
         for line in lines[:20]
     )
-    return f"<b>🔑 Líneas generadas ({esc(country)})</b>\n<pre>{esc(body)}</pre>"
+    head = "🔑 <b>Líneas generadas</b>"
+    meta: list[str] = []
+    if label and label != "rotativa":
+        meta.append(f"🌍 País: <b>{esc(label)}</b>")
+    elif label == "rotativa":
+        meta.append("🔄 Modo: <b>rotativa global</b>")
+    if sticky_note:
+        meta.append(f"⚙️ Sesión: <b>{esc(sticky_note)}</b>")
+    return (
+        f"{head}\n" + "\n".join(meta) + "\n\n"
+        f"<pre>{esc(body)}</pre>\n\n"
+        "♻️ <i>Puedes generar líneas nuevas cuando quieras desde «Mis proxies».</i>"
+    )

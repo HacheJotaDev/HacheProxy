@@ -1,11 +1,14 @@
-"""Flujo comercial de compra: catálogo → cantidad → cotización → aceptación de
-condiciones → pedido → factura NOWPayments → verificación de pago.
+"""Flujo comercial de compra: catálogo → cantidad → cotización → pedido →
+factura NOWPayments → verificación de pago.
+
+v1.6.11 — todo por botones:
+- La cantidad se elige SOLO con botones (paquetes predefinidos + pasos −/+).
+  Se ELIMINA la entrada manual por teclado: si el usuario escribe texto durante
+  la selección recibe una guía amable y la pantalla sigue intacta.
 
 v1.1 (correcciones de auditoría):
 - pick_period ya no revienta si el producto desapareció (guard de None, BUG-103)
   y valida el periodo elegido antes de guardarlo en FSM.
-- La entrada manual de cantidad captura PricingError/BelowMinProfit (antes la
-  excepción quedaba sin gestionar y el usuario veía el spinner eterno, BUG-111).
 - Las selecciones caducadas muestran salida al menú (antes pantalla sin
   botones, BUG-110).
 - Todas las pantallas del flujo tienen cancelación explícita y retorno.
@@ -237,14 +240,16 @@ async def pick_period(call: CallbackQuery, callback_data: OptCB, bundle, state: 
 
 
 def _quantity_text(product: Product) -> str:
+    """v1.6.11: sin pedir teclear — la cantidad se elige con botones."""
     return (
-        "<b>🔢 Cantidad</b>\n\n"
+        "<b>🔢 Elige la cantidad</b>\n\n"
         f"Producto: <b>{esc(product.name or product.provider_product_id)}</b>\n"
-        "Escribe un número o usa los botones."
+        "Usa los paquetes o los pasos ➖/➕ y pulsa «Cotizar»: no hace falta "
+        "escribir nada."
     )
 
 
-@router.callback_query(QtyCB.filter(F.action.in_({"edit", "inc", "dec", "min", "max", "next"})))
+@router.callback_query(QtyCB.filter(F.action.in_({"edit", "preset", "inc", "dec", "min", "max", "next"})))
 async def quantity_action(call: CallbackQuery, callback_data: QtyCB, bundle, state: FSMContext):
     product = await bundle.catalog.get(callback_data.product_id)
     if product is None or not product.enabled or not product.available:
@@ -280,50 +285,23 @@ async def quantity_action(call: CallbackQuery, callback_data: QtyCB, bundle, sta
 
 
 @router.message(PurchaseStates.waiting_quantity, F.text)
-async def manual_quantity(message: Message, state: FSMContext, bundle):
+async def quantity_typing_guard(message: Message, state: FSMContext, bundle):
+    """v1.6.11: el flujo NO acepta texto. Antes se procesaba el número tecleado;
+    ahora todo va por botones y este guard re-muestra la pantalla de cantidad
+    con su teclado, así el usuario nunca queda sin botones a la vista."""
     data = await state.get_data()
     sel = data.get("sel") or {}
     product = await bundle.catalog.get(int(sel.get("product_id") or 0))
-    if product is None:
-        await message.answer(texts.ERROR_GENERIC)
+    if product is None or not product.enabled or not product.available:
+        await message.answer(texts.SELECTION_EXPIRED, reply_markup=back_home())
         return
-    raw = (message.text or "").strip()
-    if not raw.isdigit():
-        await message.answer(
-            f"Escribe un número de {esc(product.unit)} entre {product.min_quantity} y "
-            f"{product.max_quantity or 'sin límite'}."
-        )
-        return
-    try:
-        from app.services.orders import OrderService
-
-        OrderService.validate_quantity(product, int(raw))
-    except QuantityError as exc:
-        await message.answer(f"⛔ {esc(str(exc))}")
-        return
-    sel["qty"] = int(raw)
-    await state.update_data(sel=sel)
-    await _send_quote(message, bundle, product, sel)
-
-
-async def _send_quote(message: Message, bundle, product: Product, sel: dict) -> None:
-    """Cotiza y envía el resumen. Errores de precio gestionados (BUG-111)."""
-    try:
-        quote, _ = await bundle.orders.quote_order(
-            product, int(sel["qty"]), country=sel.get("country"), period_days=sel.get("period_days")
-        )
-    except BelowMinProfit as exc:
-        await bundle.notifier.admin_alert(f"⚠️ Cotización rechazada por rentabilidad: {exc}")
-        await message.answer("Este producto no tiene precio de venta configurado. Inténtalo más tarde.")
-        return
-    except (QuantityError, PricingError) as exc:
-        await message.answer(f"⛔ {esc(str(exc))}")
-        return
-    # v1.6.2: la cotización es un resumen limpio del checkout; sin mención
-    # de condiciones (el pedido conserva su sello interno de versión).
+    qty = int(sel.get("qty") or product.min_quantity)
     await message.answer(
-        fmt_quote(quote, product.name or product.provider_product_id),
-        reply_markup=confirm_keyboard(product.id),
+        "⌨️ No hace falta escribir nada: elige la cantidad con los botones de "
+        "abajo 👇",
+        reply_markup=quantity_keyboard(
+            product.id, qty, product.min_quantity, product.max_quantity, product.unit
+        ),
     )
 
 

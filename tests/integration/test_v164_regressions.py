@@ -85,7 +85,8 @@ async def test_precio_directo_es_exacto_en_la_cotizacion(env, monkeypatch):
     await _open_product_card(client)
     assert "Precio: $0.90/GB" in client.text()
     await client.press("Elegir cantidad")
-    await client.send("5")
+    await client.press("5 GB")  # v1.6.11: paquetes por botones (sin teclear)
+    await client.press("Cotizar")
     assert "Total: $4.50 USD" in client.text()
 
 
@@ -112,7 +113,7 @@ async def test_precio_por_debajo_del_costo_se_marca_y_sigue_siendo_exacto(env, m
     await _open_product_card(client)
     assert "Precio: $0.10/GB" in client.text()
     await client.press("Elegir cantidad")
-    await client.send("1")
+    await client.press("Cotizar")  # el preset inicial ya es 1 GB
     assert "Total: $0.10 USD" in client.text()
 
 

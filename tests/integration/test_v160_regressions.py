@@ -124,7 +124,7 @@ async def test_callback_de_moneda_de_versiones_anteriores_no_rompe(env, monkeypa
         assert (await session.execute(select(Payment))).scalars().first() is None
     # El bot sigue operativo.
     await client.press("Elegir cantidad")
-    assert "Cantidad" in client.text()
+    assert "cantidad" in client.text().lower()
 
 
 # ---------------------------------------- verificación tras el callback IPN

@@ -2,6 +2,52 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.6.11] — 2026-12-02
+
+**Bot 100% por botones + entrega rotativa/país**, con el contrato de
+generación de líneas verificado contra la documentación oficial
+(hproxy.com/docs/proxy-api/plans, sección «Rotating vs sticky sessions» y
+«POST /plans/{id}/generate»). Sin pantallas de tecleo para el cliente: toda
+la interacción comercial ocurre con botones inline.
+
+### Corregido (contrato oficial de generación)
+- **Las líneas «rotativas» nunca rotaban**: el bot enviaba SIEMPRE
+  `stickyMinutes=10` en `POST /plans/{id}/generate` (y exigía país).
+  Según la documentación oficial, la línea es ROTATIVA solo cuando el cuerpo
+  OMITE `stickyMinutes`, y la rotación es GLOBAL cuando OMITE `country`.
+  Ahora (`client.py`, `orders.py`, `mock.py`): `country=None` y
+  `sticky_minutes=None` omiten los campos — nunca se envían como `null`
+  (el cuerpo es estricto: `400 invalid_body`).
+- **Elección de entrega**: al generar líneas el cliente elige
+  🔄 **Rotativa** (IP variable, sin país) o 🌍 **Por país** (rejilla de 16
+  países con banderas), y luego 🔄 **IP cambiante** o 📌 **IP fija**
+  (sticky), y al final la cantidad — todo por botones.
+
+### Cambiado (todo por botones)
+- **Cantidad de compra sin teclear**: paquetes predefinidos por unidad
+  (GB: 1/5/10/25/50/100 · IPs: 1/2/5/10/25, acotados al mínimo/máximo del
+  producto) más los pasos finos −/+ y Mínimo/Máximo que ya existían. Se
+  ELIMINA la entrada manual (`waiting_quantity` ya no procesa `F.text`).
+  Si el cliente teclea texto durante la selección, recibe una guía amable
+  con el teclado de cantidad re-renderizado (la pantalla nunca se rompe).
+- **Generación de líneas stateless**: todo el contexto (modo · país ·
+  sesión · cantidad) viaja en `callback_data`; se elimina el estado FSM
+  `DeliveryStates` (ya no hay sesiones que caduquen a mitad del flujo ni
+  estados huérfanos tras un reinicio). La cantidad de líneas se elige con
+  presets 1/2/3/5/10/20 (antes «Escribe cuántas líneas quieres (1–20)»).
+- **Pantallas de entrega rediseñadas**: tipo de líneas con explicación de
+  uso, comportamiento de la IP, y entrega final con la configuración
+  elegida (país/modo + tipo de sesión) en tarjeta visual del sistema.
+
+### Notas
+- La generación sigue siendo gratis y repetible (el tráfico solo se consume
+  al usar las líneas): la pantalla lo comunica explícitamente.
+- El panel de administración conserva entradas puntuales por texto para
+  valores libres (precios exactos, motivos, respuestas de tickets): es
+  herramienta interna del operador, no parte del flujo del cliente.
+- La integración NOWPayments (v1.6.9) y los contratos comerciales
+  (v1.6.10) no se modifican.
+
 ## [1.6.10] — 2026-12-01
 
 **Corrección integral del ciclo comercial HProxy** (contabilidad,

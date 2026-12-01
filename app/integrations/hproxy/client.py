@@ -556,17 +556,27 @@ class HProxyClient:
         plan_id: str,
         *,
         count: int,
-        country: str,
-        sticky_minutes: int | None = 10,
+        country: str | None = None,
+        sticky_minutes: int | None = None,
         reseller_customer_id: str | None = None,
     ) -> dict:
         """POST /plans/{id}/generate — devuelve la respuesta cruda (líneas de proxy).
+
+        Contrato oficial (docs/proxy-api/plans#generate): TODOS los campos del
+        cuerpo son opcionales; un cuerpo sin `country` devuelve líneas con
+        rotación global y sin `stickyMinutes` la línea es ROTATIVA (la IP
+        cambia en cada petición). Enviar `"country": null` no está admitido
+        (cuerpo estricto): los campos se OMITEN cuando no aplican —
+        v1.6.11 corrige el envío permanente de `stickyMinutes` (las líneas
+        «rotativas» nunca rotaban) y el país obligatorio.
 
         El formato exacto de la respuesta no está documentado públicamente con
         campos fijos: se devuelve tal cual (dict) y el bot lo interpreta de forma
         tolerante (listas de strings u objetos con host/port/user/pass).
         """
-        body: dict = {"count": int(count), "country": country}
+        body: dict = {"count": int(count)}
+        if country:
+            body["country"] = str(country)
         if sticky_minutes:
             body["stickyMinutes"] = int(sticky_minutes)
         return await self._request(

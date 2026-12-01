@@ -1,4 +1,4 @@
-# HacheProxy — v1.6.7
+# HacheProxy — v1.6.11
 
 Bot profesional de **Telegram** para la comercialización legítima de proxies mediante un
 modelo de **reventa bajo demanda** (estilo dropshipping), con proveedor **HProxy** y
@@ -65,6 +65,8 @@ Nada más: sin manual, sin botones duplicados, sin pantallas intermedias inneces
 **Administración**: exclusiva de administradores (`ADMIN_IDS`): Dashboard · Alertas (incidencias y pedidos en revisión) · Productos y precios · Clientes · controles de sistema (aprovisionamiento real y credenciales) directos en el dashboard (v1.6.5: sin Mantenimiento, Exportar ni Auditoría).
 
 Cada pantalla tiene salida («‹ Volver» / «« Volver al menú»), todo flujo con pasos se puede cancelar, `/cancel` corta cualquier operación y el menú comercial muestra exclusivamente información verificada contra el proveedor (v1.3.0: sin datos simulados).
+
+**v1.6.11 — todo por botones, entrega rotativa/país**: el cliente NUNCA teclea en el flujo comercial. La cantidad de compra se elige con paquetes predefinidos (GB: 1/5/10/25/50/100 · IPs: 1/2/5/10/25, acotados al rango del producto) más pasos −/+ y Mínimo/Máximo; si teclea texto, recibe una guía con el teclado re-renderizado (nada se rompe). Al generar líneas desde «Mis proxies» el cliente elige 🔄 **Rotativa** (IP variable, sin país — rotación global) o 🌍 **Por país** (rejilla de 16 países con banderas), después 🔄 **IP cambiante** o 📌 **IP fija** (sticky), y por último la cantidad (presets 1–20). El flujo es stateless: todo el contexto viaja en `callback_data`, sin sesiones que caduquen. El cuerpo enviado a `POST /plans/{id}/generate` respeta el contrato oficial: omitir `stickyMinutes` = línea rotativa, omitir `country` = rotación global (v1.6.10 y anteriores enviaban siempre `stickyMinutes=10`: las líneas «rotativas» nunca rotaban). Generar es gratis y repetible; el tráfico solo se consume al usar las líneas.
 
 **Administrador** (`/admin`, solo `ADMIN_IDS`): 📊 Dashboard (ingresos hoy/7d/30d, bruto/neto, estado del proveedor y pendientes) · 🚨 Alertas (pedidos en revisión, tickets con Responder/Cerrar, reportes de abuso, pagos obsoletos) · 🛒 Productos y precios (mi costo verificado y mi precio de venta por producto — directo o automático —, precio automático con recargo global, informe y verificación de costos, sincronización, retirados) · 👥 Clientes (suspender con motivo / reactivar) · 🔁 Aprovisionamiento real (LIVE_ORDERS con pre-vuelo de solo lectura) · 🔐 Credenciales (sondeo de ambos entornos de NOWPayments y GET /me de HProxy). v1.6.5: sin Mantenimiento, Exportar ni Auditoría (el registro de auditoría SE sigue escribiendo; el diagnóstico de monedas vive en `scripts/costs_report.py --coins`).
 

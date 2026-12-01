@@ -846,13 +846,22 @@ class MockHProxyClient:
         return out
 
     async def generate_lines(
-        self, plan_id: str, *, count: int, country: str, sticky_minutes: int | None = 10,
+        self, plan_id: str, *, count: int, country: str | None = None,
+        sticky_minutes: int | None = None,
         reseller_customer_id: str | None = None,
     ) -> dict:
+        """POST /plans/{id}/generate (mock fiel al contrato oficial).
+
+        Todos los campos son opcionales: sin `country` la rotación es global
+        y sin `stickyMinutes` la línea es ROTATIVA (v1.6.11)."""
         if plan_id not in self._plans:
             raise HProxyError(f"Plan no encontrado en mock: {plan_id}", status_code=404)
-        lines = [f"demo-{country.lower()}-{i}.demo.hjproxy.local:8080:user{i}:pass{i}" for i in range(1, count + 1)]
-        return {"mock": True, "lines": lines, "planId": plan_id, "country": country}
+        zone = (country or "global").lower()
+        lines = [f"demo-{zone}-{i}.demo.hjproxy.local:8080:user{i}:pass{i}" for i in range(1, count + 1)]
+        return {
+            "mock": True, "lines": lines, "planId": plan_id,
+            "country": country, "stickyMinutes": sticky_minutes,
+        }
 
     async def list_proxies(self, order_id: str, reseller_customer_id: str) -> list[dict]:
         order = self._orders.get(order_id)
