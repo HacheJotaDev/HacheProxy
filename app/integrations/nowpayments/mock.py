@@ -58,6 +58,32 @@ class MockNowPaymentsClient:
         self.defer_invoice_payment: bool = False
         self.merchant_coins_mode: str = "dict"
         self.fail_currencies: bool = False   # /currencies público falla (red)
+        # v1.6.7: credenciales JWT SIMULADAS del panel. Por defecto presentes
+        # (conserva la semántica v1.6.6 en las pruebas existentes); los tests
+        # de la arquitectura sin email/contraseña las quitan explícitamente
+        # con clear_jwt_credentials().
+        self._auth_email = "mock-panel@example.invalid"
+        self._auth_password = "mock-panel-pass"
+        # v1.6.7: POST /invoice-payment del mock puede fallar (p. ej. moneda
+        # bajo el mínimo) para probar el fallback a factura simple.
+        self.fail_invoice_payment: bool = False
+
+    # ---------------- credenciales JWT simuladas (v1.6.7) ----------------
+
+    @property
+    def has_jwt_credentials(self) -> bool:
+        """Misma interfaz que NowPaymentsClient: True si hay credenciales
+        simuladas configuradas (por defecto sí, para las pruebas v1.6.6)."""
+        return bool(self._auth_email and self._auth_password)
+
+    def set_jwt_credentials(self, email: str, password: str) -> None:
+        self._auth_email = email
+        self._auth_password = password
+
+    def clear_jwt_credentials(self) -> None:
+        """Simula la VPS SIN email/contraseña del panel (postura v1.6.7)."""
+        self._auth_email = ""
+        self._auth_password = ""
 
     async def aclose(self) -> None:  # pragma: no cover
         return None
@@ -158,6 +184,45 @@ class MockNowPaymentsClient:
             outcome_currency=None,
             order_id=order_id,
             raw={"mock": True, "pay_address": pay["pay_address"]},
+        )
+
+    async def create_payment_from_invoice(
+        self,
+        *,
+        invoice_id: str,
+        pay_currency: str,
+        order_description: str | None = None,
+        customer_email: str | None = None,
+    ) -> NpPayment:
+        """POST /invoice-payment (v1.6.7): crea el pago DE la factura con una
+        moneda concreta y devuelve el payment_id desde la creación — igual
+        que la API real: después se verifica con GET /payment/{id} sin JWT."""
+        inv = self._invoices.get(invoice_id)
+        if not inv:
+            raise NpError(f"Factura mock no encontrada: {invoice_id}", status_code=404)
+        if self.fail_invoice_payment:
+            raise NpError(
+                "NOWPayments 400 en POST /invoice-payment: PAYMENT_MIN_AMOUNT error",
+                status_code=400,
+            )
+        pid = self._create_invoice_payment(invoice_id, (pay_currency or "btc").lower())
+        inv["payment_id"] = pid
+        inv["pay_currency"] = (pay_currency or "btc").lower()
+        pay = self._payments[pid]
+        return NpPayment(
+            payment_id=pid,
+            invoice_id=invoice_id,
+            payment_status=pay["payment_status"],
+            status=pay["payment_status"],
+            price_amount=pay["price_amount"],
+            price_currency=pay["price_currency"],
+            pay_amount=pay["pay_amount"],
+            pay_currency=pay["pay_currency"],
+            actually_paid=pay["actually_paid"],
+            outcome_amount=pay["outcome_amount"],
+            outcome_currency=pay["outcome_currency"],
+            order_id=pay["order_id"],
+            raw={"mock": True, "endpoint": "/invoice-payment"},
         )
 
     async def get_invoice(self, invoice_id: str) -> NpPayment:  # pragma: no cover
@@ -368,6 +433,33 @@ class MockNowPaymentsClient:
         if actually_paid is not None:
             pay["actually_paid"] = float(actually_paid)
             pay["outcome_amount"] = float(actually_paid)
+
+    def ipn_payload_for_payment(self, payment_id: str, status: str, *, actually_paid: float | None = None) -> tuple[dict, str]:
+        """v1.6.7: payload IPN firmado para UN payment_id concreto (una factura
+        puede tener VARIOS pagos: reintento del cliente en la página). Igual
+        que la API real, el callback informa payment_id + invoice_id."""
+        pay = self._payments.get(payment_id)
+        if not pay:
+            raise KeyError(f"Pago mock inexistente: {payment_id}")
+        if actually_paid is not None:
+            pay["actually_paid"] = float(actually_paid)
+            pay["outcome_amount"] = float(actually_paid)
+        pay["payment_status"] = status
+        payload = {
+            "invoice_id": pay["invoice_id"],
+            "payment_id": payment_id,
+            "payment_status": status,
+            "price_amount": pay["price_amount"],
+            "price_currency": pay["price_currency"],
+            "pay_currency": pay["pay_currency"],
+            "actually_paid": pay["actually_paid"] or 0,
+            "outcome_amount": pay["outcome_amount"] or 0,
+            "outcome_currency": "usd",
+            "order_id": pay["order_id"] or "",
+            "purchase_id": f"pc_{uuid.uuid4().hex[:8]}",
+        }
+        signature = compute_ipn_signature(payload, self.ipn_secret)
+        return payload, signature
 
 
 def build_mock_np_client(ipn_secret: str = "mock-ipn-secret") -> MockNowPaymentsClient:

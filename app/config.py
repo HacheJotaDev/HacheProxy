@@ -53,9 +53,19 @@ class Settings(BaseSettings):
     nowpayments_sandbox: bool = True
     nowpayments_ipn_path: str = "/webhook/nowpayments"
     nowpayments_ipn_path_token: str = ""
-    # v1.6.6 (BUG-01): credenciales del PANEL de NOWPayments para obtener el
-    # JWT que exigen los endpoints de listado de pagos (GET /v1/payment/).
-    # El JWT caduca ~5 min (documentación oficial); el cliente lo renueva solo.
+    # v1.6.7: moneda de pago FIJA (p. ej. «ltc»). Configurada, cada factura se
+    # completa con POST /v1/invoice-payment (endpoint oficial, solo x-api-key)
+    # y el payment_id queda guardado DESDE LA CREACIÓN: la verificación
+    # (GET /v1/payment/{id}) y la conciliación funcionan ÚNICAMENTE con la
+    # API key — el email y la contraseña del panel NO son necesarios.
+    # Vacío = modo compatible v1.6.0: la moneda se elige en la página alojada
+    # de NOWPayments y el pago se descubre por IPN (o por el JWT opcional).
+    nowpayments_pay_currency: str = ""
+    # OPCIONAL (v1.6.7, antes obligatorio de facto en v1.6.6): credenciales del
+    # PANEL para el JWT que exige GET /v1/payment/ (listado de pagos). SOLO se
+    # usan como vía de RESPALDO para descubrir pagos de facturas sin
+    # payment_id conocido. El bot funciona sin ellas si NOWPAYMENTS_PAY_CURRENCY
+    # está configurado o si el IPN entrega el payment_id.
     nowpayments_auth_email: str = ""
     nowpayments_auth_password: str = ""
 
@@ -145,16 +155,23 @@ class Settings(BaseSettings):
                 f"NOWPayments apunta al entorno «{self.nowpayments_environment}» "
                 f"({self.nowpayments_base_url}): la clave API debe haberse generado en ese "
                 "mismo entorno, o la pasarela responderá 403 «Invalid api key».")
-            # v1.6.6 (BUG-01): sin credenciales JWT, el descubrimiento de pagos
-            # (GET /v1/payment/?invoiceId=…) responde 401 «Authorization header
-            # is empty» y el botón «Ya pagué» no puede verificar. Diagnóstico
-            # temprano en el arranque (sin exponer los valores).
-            if not (self.nowpayments_auth_email and self.nowpayments_auth_password):
+            # v1.6.7: el email y la contraseña del panel son OPCIONALES. La
+            # arquitectura recomendada crea el pago desde la factura
+            # (POST /v1/invoice-payment, solo x-api-key) y el payment_id queda
+            # conocido desde la creación. El aviso solo procede cuando NO hay
+            # moneda fija (facturas sin pago pre-creado) Y tampoco credenciales
+            # JWT: entonces el descubrimiento depende del IPN.
+            if not self.nowpayments_pay_currency and not (
+                self.nowpayments_auth_email and self.nowpayments_auth_password
+            ):
                 problems.append(
-                    "Falta NOWPAYMENTS_AUTH_EMAIL/NOWPAYMENTS_AUTH_PASSWORD: el "
-                    "descubrimiento de pagos por factura (GET /v1/payment/) exige un "
-                    "JWT de la cuenta del panel y responderá 401. La verificación por "
-                    "IPN y GET /payment/{id} sigue funcionando."
+                    "Modo factura simple: sin NOWPAYMENTS_PAY_CURRENCY el pago solo se crea "
+                    "cuando el cliente elige la moneda en la página de NOWPayments y el "
+                    "payment_id llega por IPN (o por el JWT opcional de "
+                    "NOWPAYMENTS_AUTH_EMAIL/NOWPAYMENTS_AUTH_PASSWORD). Se recomienda "
+                    "configurar NOWPAYMENTS_PAY_CURRENCY: el pago se crea desde la factura "
+                    "(POST /v1/invoice-payment) con payment_id conocido y se verifica con "
+                    "solo la API key (GET /v1/payment/{id}) — sin email ni contraseña."
                 )
         # v1.2.0: PUBLIC_BASE_URL es OPCIONAL. Sin dominio público el bot
         # emite pagos directos (POST /v1/payment, con payment_id consultable)

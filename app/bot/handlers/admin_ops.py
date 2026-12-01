@@ -380,6 +380,10 @@ async def incidents_section(call: CallbackQuery, callback_data: AdminCB, bundle,
         if order.status == "review":
             rows.append([btn("🔁 Reintentar aprovisionamiento", AdminCB(section="incidents", action="retry", arg=str(oid)).pack())])
             rows.append([btn("↩️ Reembolsar", AdminCB(section="incidents", action="refund", arg=str(oid)).pack())])
+        if order.status in ("awaiting_payment", "review"):
+            # v1.6.7: recuperación de facturas históricas con el payment_id
+            # auténtico (verificado contra la API antes de usarse).
+            rows.append([btn("🧾 Adjuntar payment_id NOWPayments", AdminCB(section="incidents", action="recover_pay", arg=str(oid)).pack())])
         rows.append([btn("‹ Alertas", AdminCB(section="incidents").pack())])
         await safe_edit(call.message, text, kb(rows))
         await call.answer()
@@ -390,6 +394,31 @@ async def incidents_section(call: CallbackQuery, callback_data: AdminCB, bundle,
         if order:
             ok = await bundle.orders.admin_retry_provisioning(order, admin_id=call.from_user.id)
             await call.answer("Reintento lanzado" if ok else "No permitido en este estado", show_alert=True)
+        return
+    if action == "recover_pay":
+        # v1.6.7: el admin aporta el payment_id auténtico (copiado del panel de
+        # NOWPayments) de una factura histórica pendiente. Se VERIFICA contra
+        # la API (GET /v1/payment/{id}, solo x-api-key) antes de adjuntarlo:
+        # sin email ni contraseña del panel.
+        oid = int(callback_data.arg)
+        order = await bundle.session.get(Order, oid)
+        if order is None:
+            await call.answer("No encontrado", show_alert=True)
+            return
+        await state.update_data(intent=f"np_recover:{oid}")
+        await state.set_state(AdminStates.waiting_value)
+        await safe_edit(
+            call.message,
+            box("🧾 Recuperar pago NOWPayments", [
+                f"Pedido: <code>{esc(order.number)}</code>",
+                "Envía el payment_id numérico tal como aparece en el panel",
+                "de NOWPayments (Payments → detalle del pago).",
+                "Se verificará contra la API antes de adjuntarlo; si no",
+                "pertenece a esta factura/pedido será rechazado.",
+            ]),
+            _cancel_kb(),
+        )
+        await call.answer()
         return
     if action == "refund":
         oid = int(callback_data.arg)
@@ -543,6 +572,13 @@ async def _render_incidents(call: CallbackQuery, bundle) -> None:
         rows.append([btn(
             f"🧹 Cancelar obsoleto {esc(o.number)}",
             AdminCB(section="incidents", action="cancel_obsolete", arg=str(o.id)).pack(),
+        )])
+        # v1.6.7: recuperación de facturas históricas con el payment_id
+        # auténtico (verificado contra la API antes de adjuntarse). Es la vía
+        # oficial para pedidos pendientes creados antes de v1.6.7.
+        rows.append([btn(
+            f"🧾 Recuperar pago {esc(o.number)}",
+            AdminCB(section="incidents", action="recover_pay", arg=str(o.id)).pack(),
         )])
     if not (reviews or tickets or reports or stale):
         lines += "\n\n✅ Todo en orden."

@@ -1,10 +1,10 @@
-# HacheProxy — v1.6.6
+# HacheProxy — v1.6.7
 
 Bot profesional de **Telegram** para la comercialización legítima de proxies mediante un
 modelo de **reventa bajo demanda** (estilo dropshipping), con proveedor **HProxy** y
 pagos en criptomonedas vía **NOWPayments**.
 
-- Versión: 1.6.6 (ver `VERSION`)
+- Versión: 1.6.7 (ver `VERSION`)
 - Plataforma: Telegram (aiogram 3.x) · API interna: FastAPI
 - Base de datos: PostgreSQL (SQLAlchemy async + Alembic)
 - Sistema objetivo: Ubuntu 24.04 LTS · funcionamiento 24/7 con Docker Compose
@@ -32,7 +32,7 @@ Telegram (long polling o webhook)
         ├── Services: precios · catálogo · pedidos · pagos · libro contable
         │        │
         │        ├── HProxy API (/api/v1)   ← X-API-Key + X-Reseller-Customer-Id + Idempotency-Key
-        │        └── NOWPayments API (v1)   ← x-api-key · Bearer JWT en GET /payment/ (v1.6.6) · IPN firmado HMAC-SHA512
+        │        └── NOWPayments API (v1)   ← x-api-key · IPN firmado HMAC-SHA512 · JWT OPCIONAL (solo respaldo, v1.6.7)
         │
    FastAPI :8000 ── /health · /webhook/nowpayments · /webhook/telegram (opcional)
         │
@@ -45,8 +45,10 @@ Telegram (long polling o webhook)
 Modelo de dinero (verificado en la documentación de HProxy):
 
 1. El cliente paga TU precio (costo negociado × recargo) en cripto vía NOWPayments.
-2. El pago se **verifica contra la API oficial** (webhook firmado + consulta `GET /payment/{id}`;
-   el descubrimiento por factura usa `GET /v1/payment/?invoiceId=…` con Bearer JWT).
+2. El pago se **verifica contra la API oficial** (webhook firmado + consulta `GET /payment/{id}`
+   con x-api-key; desde v1.6.7 el pago se crea DESDE la factura con `POST /v1/invoice-payment`
+   — endpoint oficial, solo x-api-key — y el `payment_id` queda guardado desde la creación;
+   el listado `GET /v1/payment/?invoiceId=…` con Bearer JWT queda como respaldo OPCIONAL).
 3. Se abona crédito al cliente final en HProxy (`PUT /customer/credit`, idempotente por `request_id`).
 4. Se crea la orden como ese cliente (`POST /orders` con `Idempotency-Key`): HProxy cobra
    a tu balance la tarifa negociada y descuenta el crédito en la misma transacción.
@@ -141,9 +143,12 @@ docker compose run --rm app python scripts/costs_report.py --coins
 
 1. `.env` (la actualización de código nunca lo toca): `HPROXY_API_MODE=live`,
    `HPROXY_API_KEY`, `NOWPAYMENTS_API_KEY` (+ `NOWPAYMENTS_SANDBOX=false` para
-   cobrar de verdad) y las credenciales del panel para el JWT del listado de
-   pagos (v1.6.6): `NOWPAYMENTS_AUTH_EMAIL` + `NOWPAYMENTS_AUTH_PASSWORD`.
-   Sin esto, **primero** edita `.env` y **después** lanza
+   cobrar de verdad) y, recomendado desde v1.6.7, `NOWPAYMENTS_PAY_CURRENCY=ltc`
+   (crea el pago desde la factura con SOLO la API key, sin email ni contraseña).
+   Las credenciales del panel (`NOWPAYMENTS_AUTH_EMAIL` +
+   `NOWPAYMENTS_AUTH_PASSWORD`) son OPCIONALES: solo alimentan el respaldo de
+   descubrimiento por listado (GET /v1/payment/?invoiceId). Sin esto, **primero**
+   edita `.env` y **después** lanza
    `scripts/update.sh` — al arrancar con simuladores la app se niega a iniciar.
 2. Arranque verificado (automático): el saldo del proveedor se re-verifica y el
    catálogo se sincroniza contra el proveedor real; lo que el proveedor no
@@ -163,8 +168,12 @@ docker compose run --rm app python scripts/costs_report.py --coins
 - Dinero **siempre** en céntimos enteros; `Decimal` para cálculos; nunca `float`.
 - Transiciones de estado atómicas (`UPDATE ... WHERE status=...`): pedidos simultáneos no duplican efectos.
 - IPN: firma HMAC-SHA512 oficial obligatoria + token en la ruta + deduplicación por hash.
-- JWT de NOWPayments (v1.6.6): renovado y reintentado una vez ante 401; credenciales y
+- JWT de NOWPayments: OPCIONAL desde v1.6.7 (solo respaldo de descubrimiento);
+  renovado y reintentado una vez ante 401 cuando se configura. Credenciales y
   token JAMÁS se registran en logs, alertas o mensajes (filtro de secretos activo).
+- v1.6.7: el pago se crea desde la factura (POST /v1/invoice-payment, solo
+  x-api-key) y el payment_id queda guardado desde la creación: la verificación
+  y la conciliación funcionan SIN email ni contraseña del panel.
 - La máquina de estados de pagos es MONÓTONA: webhooks duplicados son no-ops y los
   eventos fuera de orden no rebobinan pedidos; `partially_paid` (parcial pendiente) va a
   revisión humana y `finished` (parcial aceptado por el comercio en el panel) concilia

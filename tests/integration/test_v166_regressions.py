@@ -87,19 +87,26 @@ async def test_jwt_ausente_cliente_ve_advertencia_no_sin_actividad(env, monkeypa
         assert order.status == "awaiting_payment"
 
 
-async def test_config_sin_credenciales_jwt_emite_diagnostico_en_arranque():
-    """Caso 5 — ausencia de credenciales: el diagnóstico de arranque nombra las
-    variables exactas SIN exponer valores (con clave API configurada)."""
+async def test_config_sin_moneda_ni_jwt_emite_recomendacion_en_arranque():
+    """Caso 5 (adaptado v1.6.7) — la ausencia de credenciales JWT ya NO es un
+    problema: son OPCIONALES. Con clave API configurada, sin moneda fija y
+    sin JWT el arranque solo RECOMIENDA NOWPAYMENTS_PAY_CURRENCY (pago creado
+    desde la factura, payment_id desde la creación, verificación con solo la
+    API key) — sin exponer valores."""
     s = build_settings(_env_file=None, nowpayments_api_key="k-demo")
     msgs = " ".join(s.validate_runtime())
-    assert "NOWPAYMENTS_AUTH_EMAIL" in msgs
-    assert "401" in msgs
-    # con credenciales completas: sin ese aviso
+    assert "NOWPAYMENTS_PAY_CURRENCY" in msgs
+    assert "OPCIONAL" in msgs.upper()
+    # con moneda fija: sin aviso (el payment_id llega desde la creación)
     s2 = build_settings(_env_file=None, nowpayments_api_key="k-demo",
+                        nowpayments_pay_currency="ltc")
+    assert "NOWPAYMENTS_PAY_CURRENCY" not in " ".join(s2.validate_runtime())
+    # con credenciales JWT (opcionales): tampoco hay aviso
+    s3 = build_settings(_env_file=None, nowpayments_api_key="k-demo",
                         nowpayments_auth_email="a@b.c", nowpayments_auth_password="x")
-    assert "NOWPAYMENTS_AUTH_EMAIL" not in " ".join(s2.validate_runtime())
+    assert "NOWPAYMENTS_PAY_CURRENCY" not in " ".join(s3.validate_runtime())
     # sin clave API: tampoco (modo mock)
-    assert "NOWPAYMENTS_AUTH_EMAIL" not in " ".join(build_settings(_env_file=None).validate_runtime())
+    assert "NOWPAYMENTS_PAY_CURRENCY" not in " ".join(build_settings(_env_file=None).validate_runtime())
 
 
 # ------------------------------------------------ BUG-03: botón «Ya pagué»
@@ -477,7 +484,7 @@ async def test_verificaciones_simultaneas_sin_duplicar_operaciones(env, monkeypa
 
 async def test_sin_secretos_en_diagnosticos_de_configuracion():
     """Caso 16 — ausencia de secretos en mensajes/diagnósticos: el aviso de
-    credenciales nunca imprime valores (solo nombres de variables)."""
+    configuración nunca imprime valores (solo nombres de variables)."""
     s = build_settings(_env_file=None, nowpayments_api_key="CLAVE-DEMO-123",
                        nowpayments_auth_email="demo@example.invalid",
                        nowpayments_auth_password="PASS-DEMO-456")

@@ -22,10 +22,13 @@ Verificado contra la API real (v1.2.0, sondas de solo lectura sin clave):
 - GET /v1/invoice/{id} NO existe (404 en ambos entornos): el estado de una
   factura alojada solo se conoce por IPN (payment_id) o por GET /payment/{id}.
 
-Autenticación (v1.6.6):
-- x-api-key: header permanente del cliente (endpoints de comercio).
-- JWT Bearer (BUG-01): GET /v1/payment/ responde 401 «Authorization header is
-  empty (Bearer JWTtoken is required)» sin él. El JWT se obtiene de POST /auth
+Autenticación (v1.6.7):
+- x-api-key: header permanente del cliente (endpoints de comercio, incluidos
+  POST /invoice-payment y GET /payment/{id}): la tienda funciona SOLO con la
+  API key, sin email ni contraseña del panel.
+- JWT Bearer (OPCIONAL desde v1.6.7): SOLO lo exige GET /v1/payment/ (listado
+  de pagos, 401 «Authorization header is empty» sin él) y se usa como respaldo
+  de descubrimiento. El JWT se obtiene de POST /auth
   con las credenciales del PANEL (NOWPAYMENTS_AUTH_EMAIL/NOWPAYMENTS_AUTH_PASSWORD),
   se cachea EN MEMORIA reutilizándose mientras sea válido, se renueva por su
   expiración (claim `exp`; fallback conservador de 4 min, skew 30 s — mismo
@@ -321,6 +324,53 @@ class NowPaymentsClient:
         pid = str(data.get("payment_id") or "")
         if not pid:
             raise NpError(f"Respuesta de creación de pago sin payment_id: {data}")
+        return NpPayment(
+            payment_id=pid,
+            invoice_id=data.get("invoice_id") and str(data["invoice_id"]),
+            payment_status=data.get("payment_status") or data.get("status"),
+            status=data.get("status"),
+            price_amount=data.get("price_amount"),
+            price_currency=data.get("price_currency"),
+            pay_amount=data.get("pay_amount"),
+            pay_currency=data.get("pay_currency"),
+            actually_paid=data.get("actually_paid"),
+            outcome_amount=data.get("outcome_amount"),
+            outcome_currency=data.get("outcome_currency"),
+            order_id=data.get("order_id"),
+            raw=data,
+        )
+
+    async def create_payment_from_invoice(
+        self,
+        *,
+        invoice_id: str,
+        pay_currency: str,
+        order_description: str | None = None,
+        customer_email: str | None = None,
+    ) -> NpPayment:
+        """POST /invoice-payment — «Create payment by invoice» (v1.6.7).
+
+        Endpoint OFICIAL de la colección Postman (solo x-api-key; NO requiere
+        Bearer JWT): crea el pago de una factura YA EXISTENTE con una moneda
+        concreta y devuelve el objeto de pago con `payment_id` desde la
+        creación. Es lo que permite verificar por consulta
+        (GET /payment/{payment_id}) SIN credenciales del panel:
+        - `iid`           — id de la factura (obligatorio).
+        - `pay_currency`  — moneda de pago (obligatorio; el resto opcional).
+        - `purchase_id` / `customer_email` / `payout_*`: opcionales y NO
+          enviados (la tienda no recoge email y el payout lo define el panel).
+        """
+        body: dict = {"iid": str(invoice_id), "pay_currency": (pay_currency or "").strip().lower()}
+        if order_description:
+            body["order_description"] = order_description[:1024]
+        if customer_email:
+            body["customer_email"] = customer_email
+        data = await self._request("POST", "/invoice-payment", json_body=body)
+        if not isinstance(data, dict):
+            raise NpError(f"Respuesta inesperada de POST /invoice-payment (no es objeto JSON): {str(data)[:120]}")
+        pid = str(data.get("payment_id") or "")
+        if not pid:
+            raise NpError(f"Respuesta de creación de pago por factura sin payment_id: {data}")
         return NpPayment(
             payment_id=pid,
             invoice_id=data.get("invoice_id") and str(data["invoice_id"]),

@@ -697,6 +697,11 @@ async def test_cliente_np_solo_usa_endpoints_de_lectura_y_factura():
         # v1.6.6 (BUG-01): obtención del JWT para GET /payment/ (requerido por
         # la API oficial; NO muta la cuenta: solo emite un token efímero).
         ("POST", "/auth"),
+        # v1.6.7: «Create payment by invoice» — endpoint OFICIAL de la
+        # colección Postman (solo x-api-key): crea el pago DE la propia
+        # factura emitida por el bot y devuelve su payment_id. NO muta la
+        # cuenta ni toca ajustes/payouts (prohibidos más abajo).
+        ("POST", "/invoice-payment"),
     }
     for method, path in calls:
         assert (method, path) in allowed, f"endpoint no autorizado: {method} {path}"

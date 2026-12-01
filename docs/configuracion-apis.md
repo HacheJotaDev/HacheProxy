@@ -46,15 +46,21 @@ Fuentes: https://nowpayments.io/api, referencia Postman oficial
 (https://documenter.getpostman.com/view/7907941/2s93JusNJt) y artículo oficial de IPN
 (https://nowpayments.zendesk.com/hc/en-us/articles/21395546303389-IPN-and-how-to-setup).
 
-**Verificado y usado:**
+**Verificado y usado (v1.6.7):**
 
 | Endpoint | Uso |
 | --- | --- |
-| `POST /v1/invoice` | Factura en USD (`price_amount`, `price_currency=usd`, `order_id`, `ipn_callback_url`, `success_url`, `cancel_url`, `pay_currency`, `fixed_rate=true`) con header `x-api-key` |
-| `GET /v1/invoice/{id}` | Estado de factura (verificación cuando aún no hay payment_id) |
-| `GET /v1/payment/{id}` | Estado y montos del pago (`actually_paid`, `outcome_amount`) — fuente de verdad |
+| `POST /v1/invoice` | Factura en USD (`price_amount`, `price_currency=usd`, `order_id`, `ipn_callback_url`, `success_url`, `cancel_url`, `pay_currency` opcional) con header `x-api-key` |
+| `POST /v1/invoice-payment` | **v1.6.7** — «Create payment by invoice» (endpoint OFICIAL de la colección Postman, solo `x-api-key`): crea el pago DE la factura con la moneda fijada (`iid`, `pay_currency`) y devuelve el `payment_id` DESDE LA CREACIÓN |
+| `GET /v1/payment/{id}` | Estado y montos del pago (`actually_paid`, `outcome_amount`) — fuente de verdad; SOLO `x-api-key` |
+| `GET /v1/payment/?invoiceId=…` | Listado de pagos por factura (descubrimiento de respaldo) — exige `x-api-key` + Bearer JWT (OPCIONAL desde v1.6.7) |
 | `GET /v1/min-amount` | Importe mínimo dinámico del par `usd → cripto` antes de facturar |
-| `GET /v1/merchant/crypto-currencies` | Criptos habilitadas de la cuenta (selección en el flujo) |
+| `GET /v1/merchant/coins` | Criptos habilitadas de la cuenta (sondeo de solo lectura; `/merchant/crypto-currencies` NO existe: 404 verificado) |
+
+**Verificado contra la API real (sondas de solo lectura):** `GET /v1/invoice/{id}` NO
+existe (404 en ambos entornos, v1.2.0): el estado de una factura se conoce por IPN
+(payment_id) o por consulta del pago. `fixed_rate` NO es un campo de Create Invoice
+ni de Create Payment (400 «fixed_rate is not allowed», v1.6.1).
 
 **IPN (algoritmo oficial verificado):** ordenar las claves del cuerpo alfabéticamente
 (recursivo), serializar JSON compacto (`separators=(',',':')`, `sort_keys`), HMAC-SHA512 con
@@ -62,16 +68,35 @@ el IPN secret, comparar con el header `x-nowpayments-sig` en tiempo constante.
 Implementación: `app/integrations/nowpayments/ipn.py` (+ pruebas que reproducen el
 algoritmo de referencia con una implementación independiente).
 
-**JWT (v1.6.6, obligatorio para el listado de pagos):** `GET /v1/payment/` exige
-x-api-key **Y** un Bearer JWT que se obtiene de `POST /v1/auth` con el email y la
-contraseña de la cuenta del panel (`NOWPAYMENTS_AUTH_EMAIL` /
-`NOWPAYMENTS_AUTH_PASSWORD`). El JWT caduca ~5 minutos (documentación oficial);
-el cliente lo cachea en memoria, lo reutiliza mientras sea válido, lo renueva por
-expiración (claim `exp`, margen 30 s, fallback 4 min — criterio del SDK oficial)
-y ante un 401 lo renueva y reintenta UNA vez, serializando las autenticaciones
-simultáneas. Los valores NUNCA se registran en logs ni se exponen en mensajes.
-Sin estas credenciales el descubrimiento por factura responde 401 (la verificación
-por IPN y `GET /payment/{id}` no las necesita).
+**Arquitectura v1.6.7 — sin email ni contraseña del panel (como BotUlp):** con
+`NOWPAYMENTS_PAY_CURRENCY` configurado (p. ej. `ltc`), cada factura se completa con
+`POST /v1/invoice-payment` (solo API key) y el `payment_id` queda guardado desde la
+creación: «Ya pagué», el conciliador y la verificación del IPN funcionan con
+`GET /v1/payment/{payment_id}` usando ÚNICAMENTE la `x-api-key`. La experiencia en
+Telegram no cambia (misma factura alojada y botón «Pagar ahora»); si el pago no se
+pudiera crear (p. ej. moneda bajo el mínimo), la factura degrada al modo compatible
+(v1.6.0) sin bloquear la compra.
+
+**JWT (OPCIONAL desde v1.6.7):** `GET /v1/payment/` exige x-api-key **Y** un Bearer
+JWT que se obtiene de `POST /v1/auth` con el email y la contraseña de la cuenta del
+panel (`NOWPAYMENTS_AUTH_EMAIL` / `NOWPAYMENTS_AUTH_PASSWORD`). El JWT caduca
+~5 minutos (documentación oficial); el cliente lo cachea en memoria, lo reutiliza
+mientras sea válido, lo renueva por expiración (claim `exp`, margen 30 s, fallback
+4 min — criterio del SDK oficial) y ante un 401 lo renueva y reintenta UNA vez,
+serializando las autenticaciones simultáneas. Los valores NUNCA se registran en
+logs ni se exponen en mensajes. Estas credenciales SOLO alimentan el respaldo de
+descubrimiento: sin ellas (y sin eventos IPN firmados que minar) una factura sin
+payment_id conocido no puede descubrirse por listado — el aviso de arranque
+recomienda `NOWPAYMENTS_PAY_CURRENCY` para no depender del JWT.
+
+**Recuperación de facturas históricas (v1.6.7):** el descubrimiento mina primero los
+`webhook_events` con firma válida (los IPN entregados traen `payment_id`) y, si hay
+credenciales JWT (opcional), usa el listado oficial; el panel añade «Adjuntar
+payment_id NOWPayments» (Alertas → pedido): el admin aporta el `payment_id` desde
+el panel de NOWPayments, el bot lo verifica contra `GET /v1/payment/{id}`, exige
+asociación con la factura/pedido local y aplica el estado con la máquina v1.6.6
+(un `finished` tras un parcial aceptado concilia el pedido). Sin nueva factura, sin
+re-pago y sin editar la base de datos a mano.
 
 **Estados de pago manejados:** `waiting`, `confirming`, `confirmed`, `sending`,
 `finished` (factura cerrada: pago ACEPTADO, total o parcial → aprovisiona),
@@ -89,9 +114,11 @@ rebobinan un estado más avanzado.
 
 `HPROXY_API_KEY`, `HPROXY_API_MODE` (mock|live), `HPROXY_API_BASE_URL`,
 `NOWPAYMENTS_API_KEY`, `NOWPAYMENTS_IPN_SECRET`, `NOWPAYMENTS_SANDBOX`,
-`NOWPAYMENTS_IPN_PATH_TOKEN`, `NOWPAYMENTS_AUTH_EMAIL`, `NOWPAYMENTS_AUTH_PASSWORD`
-(v1.6.6: credenciales del panel para el JWT de `GET /v1/payment/`),
-`PUBLIC_BASE_URL`. Sin claves → mocks (sin dinero real).
+`NOWPAYMENTS_PAY_CURRENCY` (v1.6.7: moneda fija — crea el pago desde la factura
+con solo la API key), `NOWPAYMENTS_IPN_PATH_TOKEN`, `NOWPAYMENTS_AUTH_EMAIL`,
+`NOWPAYMENTS_AUTH_PASSWORD` (OPCIONALES desde v1.6.7: credenciales del panel para
+el JWT de respaldo `GET /v1/payment/`), `PUBLIC_BASE_URL`. Sin claves → mocks
+(sin dinero real).
 
 ## Reglas anti doble recargo
 

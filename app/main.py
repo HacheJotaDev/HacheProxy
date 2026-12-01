@@ -223,18 +223,29 @@ async def main() -> None:
 
     # v1.1.1 (ERROR-403): el entorno queda visible en el log; un mismatch
     # clave↔entorno es la causa nº1 de «403 Invalid api key».
-    # v1.6.6 (BUG-01): el cliente lleva además las credenciales del panel para
-    # el JWT de GET /v1/payment/ (descubrimiento de pagos por factura).
+    # v1.6.6 (BUG-01): el cliente puede llevar las credenciales del panel para
+    # el JWT de GET /v1/payment/.
+    # v1.6.7: email y contraseña son OPCIONALES — el pago se crea desde la
+    # factura (POST /v1/invoice-payment) con payment_id conocido desde la
+    # creación y se verifica con solo la API key (GET /v1/payment/{id}).
     np = NowPaymentsClient(
         settings.nowpayments_api_key,
         settings.nowpayments_base_url,
         auth_email=settings.nowpayments_auth_email,
         auth_password=settings.nowpayments_auth_password,
     )
+    pay_mode = (
+        f"moneda fija «{settings.nowpayments_pay_currency.strip().lower()}» — payment_id desde la "
+        "creación (sin email/contraseña)"
+        if settings.nowpayments_pay_currency.strip()
+        else "moneda elegida en la página — descubrimiento por IPN (+ JWT opcional)"
+    )
     logger.info(
-        "NOWPayments: cliente REAL · entorno=%s (%s) · JWT=%s",
+        "NOWPayments: cliente REAL · entorno=%s (%s) · JWT=%s · modo de pago: %s",
         settings.nowpayments_environment, settings.nowpayments_base_url,
-        "configurado" if np.has_jwt_credentials else "SIN credenciales (GET /payment/ fallará: ver docs)",
+        ("configurado (respaldo opcional)" if np.has_jwt_credentials
+         else "no configurado (OPCIONAL desde v1.6.7)"),
+        pay_mode,
     )
 
     # ---- Notificador ----

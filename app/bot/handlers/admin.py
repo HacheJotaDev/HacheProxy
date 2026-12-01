@@ -294,6 +294,47 @@ async def admin_value_input(message: Message, state: FSMContext, bundle, user):
             rid = int(intent.split(":", 1)[1])
             await abuse_service.resolve_report(bundle.session, rid, text, admin_id)
             await message.answer(f"✅ Reporte #{rid} cerrado.", reply_markup=_panel_kb())
+        elif intent.startswith("np_recover:"):
+            # v1.6.7: recuperación de facturas históricas con el payment_id
+            # auténtico. Se verifica contra la API de NOWPayments (solo API
+            # key) y se exige asociación con la factura/pedido local antes de
+            # aplicarse: nunca se cuenta un pago ajeno ni se fuerza la base.
+            oid = int(intent.split(":", 1)[1])
+            order = await bundle.session.get(Order, oid)
+            if order is None:
+                raise ValueError("Pedido no encontrado")
+            result = await bundle.payments.recover_order_payment(order, text, actor_id=admin_id)
+            if result.get("ok"):
+                outcome = result.get("outcome")
+                if outcome == "paid":
+                    await message.answer(
+                        f"✅ Pago verificado contra NOWPayments ({esc(result.get('status') or 'finished')}). "
+                        f"El pedido {esc(order.number)} continúa su proceso.",
+                        reply_markup=_panel_kb(),
+                    )
+                elif outcome == "partial":
+                    await message.answer(
+                        f"⚠️ Pago parcial verificado en el pedido {esc(order.number)}: en revisión.",
+                        reply_markup=_panel_kb(),
+                    )
+                else:
+                    await message.answer(
+                        f"ℹ️ Payment_id adjuntado y verificado (estado: "
+                        f"{esc(result.get('status') or outcome or '—')}).",
+                        reply_markup=_panel_kb(),
+                    )
+            else:
+                reason = result.get("reason")
+                detail = {
+                    "verificacion_fallida": "la API de NOWPayments no devolvió ese pago",
+                    "no_asociado": "el pago existe pero NO pertenece a esta factura/pedido",
+                    "payment_id_de_otro_registro": "ese payment_id ya está asociado a otro pago local",
+                    "sin_factura": "el pedido no tiene factura local",
+                }.get(reason, "no se pudo recuperar")
+                await message.answer(
+                    f"⛔ Recuperación rechazada ({detail}). Nada fue modificado.",
+                    reply_markup=_panel_kb(),
+                )
         else:
             await message.answer("Entrada no reconocida. Vuelve a abrir el panel.", reply_markup=_panel_kb())
         await bundle.session.commit()

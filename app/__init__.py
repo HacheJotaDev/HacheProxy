@@ -3,4 +3,4 @@
 Proveedor: HProxy (https://hproxy.com). Pagos: NOWPayments.
 """
 
-__version__ = "1.6.6"
+__version__ = "1.6.7"

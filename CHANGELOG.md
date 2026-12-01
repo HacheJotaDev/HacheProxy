@@ -2,6 +2,73 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.6.7] — 2026-12-01
+
+NOWPayments **sin email ni contraseña del panel**: toda la integración funciona
+con API Key + IPN Secret (mismo modelo que BotUlp). El pago se crea DESDE la
+factura con el endpoint oficial `POST /v1/invoice-payment` y el `payment_id`
+queda guardado desde la creación; el JWT de `GET /v1/payment/` (que exigía
+`NOWPAYMENTS_AUTH_EMAIL`/`NOWPAYMENTS_AUTH_PASSWORD`) queda como respaldo
+OPCIONAL. La experiencia de compra en Telegram se conserva intacta (misma
+factura alojada y botón «💳 Pagar ahora»).
+
+### Arquitectura de pagos (POST /v1/invoice-payment)
+- Nuevo `NowPaymentsClient.create_payment_from_invoice` (endpoint OFICIAL de la
+  colección Postman, **solo x-api-key**): crea el pago de la factura con la
+  moneda fijada y devuelve `payment_id` + estado desde la creación.
+- `NOWPAYMENTS_PAY_CURRENCY` (nueva variable OPCIONAL, recomendada): moneda de
+  pago fija. Con ella, «Ya pagué», la verificación del IPN y el conciliador
+  funcionan SOLO con `GET /v1/payment/{payment_id}` (x-api-key) — sin JWT.
+- Si `invoice-payment` falla (p. ej. moneda bajo el mínimo) la compra NO se
+  bloquea: degradación controlada al modo v1.6.0 (moneda elegida en la página,
+  pago por IPN). Si la factura con moneda fija se rechaza por 4xx, se reintenta
+  sin moneda (misma garantía). Auditoría: `payment.invoice_payment_failed`,
+  `payment.invoice_currency_fallback`, `payment.invoice_created.payment_id_known`.
+- `NOWPAYMENTS_AUTH_EMAIL`/`NOWPAYMENTS_AUTH_PASSWORD` pasan a OPCIONALES: solo
+  alimentan el respaldo de descubrimiento por listado. Sin ellas el arranque ya
+  no avisa de 401; en su lugar recomienda `NOWPAYMENTS_PAY_CURRENCY`.
+
+### Descubrimiento sin JWT y recuperación de facturas históricas
+- Nueva minería de `webhook_events` (firma HMAC válida): los IPN ya entregados
+  traen `payment_id` + estado; el descubrimiento los usa como PRIMERA vía (sin
+  red ni JWT) con la misma precedencia de estados de v1.6.6 y validación
+  invoice_id/order_id (no se contabilizan pagos ajenos).
+- Sin credenciales JWT el listado NO se intenta (antes: 401 «Authorization
+  header is empty» en cada intento/ciclo): el conciliador lo contabiliza como
+  `no_discovery` (no es un error) y el botón «Ya pagué» mantiene el mensaje
+  honesto de verificación fallida (BUG-03 intacto).
+- «Ya pagué» (v1.6.7): si el pago conocido sigue `waiting` y existe OTRO pago
+  de la misma factura con estado superior (IPN firmado o listado opcional), se
+  ADOPTA el hermano decisivo y se verifica (auditoría
+  `payment.readopted_sibling`); nunca rebobina.
+- Nueva operación de panel «🧾 Adjuntar/Recuperar payment_id NOWPayments»
+  (Alertas → pedido pendiente/en revisión): el admin aporta el payment_id
+  auténtico desde el panel de NOWPayments; el bot lo VERIFICA contra
+  `GET /v1/payment/{id}`, exige asociación (invoice_id u order_id) y aplica el
+  estado con la máquina v1.6.6 (un `finished` tras parcial aceptado concilia).
+  Rechazos auditados (`payment.recover_rejected`): nada se fuerza a mano.
+- El pedido real pendiente del incidente NO exige nuevo pago ni factura nueva:
+  si su `payment_id` ya está en la base (IPN) se concilia por consulta; si no,
+  se recupera con su payment_id auténtico desde el panel.
+
+### Conservado de v1.6.6
+- Máquina de estados MONÓTONA (`partially_paid` → revisión; `finished` tras
+  parcial aceptado → concilia), IPN idempotente, aislamiento por pago en el
+  conciliador, mensajes honestos del botón «Ya pagué», cliente JWT con caché/
+  renovación/1 reintento (ahora opcional) y las 267 pruebas previas.
+
+### Pruebas
+- 16 regresiones nuevas (`tests/integration/test_v167_regressions.py`): pago
+  desde la factura con payment_id guardado; compra completa sin email/
+  contraseña y sin llamar al listado; fallo de invoice-payment sin bloquear;
+  fallback por moneda rechazada; IPN con pago pre-creado; minería de eventos +
+  adopción de hermano finished; conciliador sin JWT (con y sin pagos);
+  recuperación admin auténtica y rechazo de pago ajeno; panel (revisión y
+  pendiente antiguo); cliente HTTP garantiza x-api-key sin Authorization;
+  normalización de la moneda. **Total: 283 passed, 1 skipped** (todo simulado,
+  sin cargos reales). La guarda de endpoints (v1.4.0) incorpora
+  `POST /invoice-payment` como endpoint oficial permitido.
+
 ## [1.6.6] — 2026-12-01
 
 Corrección crítica de NOWPayments y conciliación de pagos reales. Causa raíz
