@@ -130,7 +130,7 @@ class Reconciler:
         alerted = bool(await bundle.settings_svc.get("provider_low_balance_alerted", False))
         if balance.balance_cents < threshold and not alerted:
             await bundle.notifier.admin_alert(
-                f"🚨 SALDO DEL PROVEEDOR INSUFICIENTE: {balance.balance_cents / 100:.2f} USD "
+                f"🚨 STOCK OPERATIVO INSUFICIENTE: {balance.balance_cents / 100:.2f} USD "
                 f"(umbral {threshold / 100:.2f}). Los pedidos pasarán a revisión si se agota."
             )
             await bundle.settings_svc.set("provider_low_balance_alerted", True)
@@ -140,7 +140,7 @@ class Reconciler:
             # ventas bloqueadas por saldo insuficiente (payments.py).
             if await bundle.settings_svc.get("provider_block_alerted", False):
                 await bundle.settings_svc.set("provider_block_alerted", False)
-            await bundle.notifier.admin_alert("✅ Saldo del proveedor restaurado por encima del umbral.")
+            await bundle.notifier.admin_alert("✅ Stock operativo restaurado por encima del umbral.")
         return {"ok": True, "balance_cents": balance.balance_cents, "previous": current}
 
     async def _maybe_sync_catalog(self, bundle) -> dict:

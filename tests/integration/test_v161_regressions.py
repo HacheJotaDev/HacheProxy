@@ -198,14 +198,15 @@ async def test_400_en_el_flujo_solicitud_invalida_no_pasarela_caida(env, monkeyp
     assert pasarela.kwargs is not None
     assert "fixed_rate" not in pasarela.kwargs, pasarela.kwargs
 
-    # Cliente: solicitud inválida, NO el genérico de pasarela no disponible.
+    # Cliente: solicitud inválida, NO el genérico de pago no disponible.
+    # v1.8.4 (marca blanca): la causa exacta vive en el panel del admin.
     text = client.text()
-    assert "rechazó la solicitud de pago" in text
+    assert "No hemos podido iniciar tu pago" in text
     assert "no está disponible" not in text
     assert "no se ha cobrado nada" in text
 
     # Admin: causa exacta del 400 y SIN etiquetas HTML literales.
-    alerts = [m for m in env.notifier.admin_messages if "Factura rechazada" in m]
+    alerts = [m for m in env.notifier.admin_messages if "Pago no aprobado" in m]
     assert alerts, env.notifier.admin_messages
     assert "HTTP 400" in alerts[0]
     assert "fixed_rate is not allowed" in alerts[0]

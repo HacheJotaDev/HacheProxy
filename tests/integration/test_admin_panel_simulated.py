@@ -32,7 +32,7 @@ async def test_panel_principal_y_todas_las_secciones(env, monkeypatch):
     # ni «Ingresos/Bruto/Neto»: Dinero · Tienda · Por atender).
     assert "Panel de administración" in admin.text()
     assert "Ganancia de hoy" in admin.text()
-    assert "Saldo del proveedor" in admin.text()
+    assert "Stock operativo" in admin.text()
 
     # v1.8.0: la lista de productos es UN botón por producto; la FICHA
     # concentra costo, precio, ganancia y las dos acciones posibles.

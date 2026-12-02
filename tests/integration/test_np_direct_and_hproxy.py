@@ -306,7 +306,7 @@ async def test_dashboard_muestra_modo_y_saldo_en_llano(env, monkeypatch):
     await admin.start()
     await admin.send("/admin")
     assert "modo DEMO" in admin.text()
-    assert "Saldo del proveedor" in admin.text()
+    assert "Stock operativo" in admin.text()
     assert not admin.has_button("Credenciales")
 
 

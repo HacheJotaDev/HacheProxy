@@ -429,18 +429,24 @@ class PaymentService:
             )
             if not await self.svc.get("provider_block_alerted", False):
                 await self.svc.set("provider_block_alerted", True)
+                # v1.8.4 (marca blanca): la alerta al titular habla el idioma de
+                # una tienda oficial («stock operativo», «aprovisionamiento»),
+                # sin «proveedor» ni marcas de terceros; los números intactos
+                # permiten operar igual.
                 await self.notifier.admin_alert(
-                    f"⛔ VENTA BLOQUEADA: el saldo del proveedor "
-                    f"({fmt_usd(balance.balance_cents)}, reservado {fmt_usd(reserved)}) "
-                    f"no cubre el costo de un pedido ({fmt_usd(cost)}). "
-                    "Recarga el balance para reactivar la venta."
+                    f"⛔ VENTA EN PAUSA TEMPORALMENTE: stock operativo insuficiente "
+                    f"para respaldar un pedido ({fmt_usd(cost)} requerido, disponible "
+                    f"{fmt_usd(balance.balance_cents)}, reservado {fmt_usd(reserved)}). "
+                    "Repone el stock operativo en el panel de aprovisionamiento "
+                    "para reactivar la venta."
                 )
             logger.warning(
                 "Factura bloqueada: saldo del proveedor %s − reservado %s < costo %s (pedido %s)",
                 balance.balance_cents, reserved, cost, order.number,
             )
             raise ProviderBalanceError(
-                f"Saldo del proveedor insuficiente para respaldar el pedido {order.number}."
+                f"Capacidad operativa insuficiente para respaldar el pedido "
+                f"{order.number} (verificación previa al cobro)."
             )
 
     async def create_invoice_for_order(self, order: Order) -> Payment:
@@ -631,7 +637,9 @@ class PaymentService:
             event.error = "invalid_signature"
             await self.session.flush()
             logger.warning("IPN con firma inválida rechazado (invoice=%s)", payload.get("invoice_id"))
-            await self.notifier.admin_alert("🚨 Webhook NOWPayments con firma INVÁLIDA rechazado.")
+            await self.notifier.admin_alert(
+                "🚨 Webhook del procesador de pagos con firma INVÁLIDA rechazado."
+            )
             return {"status": "rejected", "code": 403, "reason": "invalid_signature"}
 
         invoice_id = payload.get("invoice_id")
@@ -1038,8 +1046,8 @@ class PaymentService:
                     },
                 )
                 await self.notifier.admin_alert(
-                    f"ℹ️ Pedido del pago {payment.invoice_id or payment.payment_id}: NOWPayments "
-                    f"cerró la factura como FINISHED con un importe parcial aceptado "
+                    f"ℹ️ Pedido del pago {payment.invoice_id or payment.payment_id}: el procesador "
+                    f"de pagos cerró la factura como FINISHED con un importe parcial aceptado "
                     f"({fmt_usd(received or 0)} de {fmt_usd(expected)}). Pedido conciliado."
                 )
             await self.orders.on_payment_verified(payment.order_id, payment)
@@ -1079,18 +1087,25 @@ class PaymentService:
             return {"outcome": "no_order"}
         if status == PAYMENT_REFUND:
             if order.status == "awaiting_payment":
-                await self.orders.cancel_pending(order, "Pago reembolsado por NOWPayments.", actor="system")
+                await self.orders.cancel_pending(
+                    order, "Pago reembolsado por el procesador de pagos.", actor="system"
+                )
             await ledger.record(
                 self.session, "refund", debit_cents=int(order.total_cents), order_id=order.id,
                 payment_id=payment.id, description=f"Pago reembolsado {order.number}",
             )
-            await self.notifier.admin_alert(f"↩️ Pago del pedido {order.number} fue REEMBOLSADO por NOWPayments.")
+            await self.notifier.admin_alert(
+                f"↩️ Pago del pedido {order.number} REEMBOLSADO por el procesador de pagos."
+            )
             return {"outcome": "refunded"}
         if order.status == "awaiting_payment":
             await self.orders.cancel_pending(order, f"Pago {status}.", actor="system")
+            # v1.8.4 (marca blanca): los estados crudos de la pasarela se
+            # traducen a lenguaje de tienda oficial.
+            estado = {"expired": "expirado", "failed": "fallido"}.get(status, status)
             await self.notifier.user_message(
                 await get_user_telegram_id(self.session, order.user_id),
-                f"ℹ️ El pago del pedido {order.number} quedó en estado «{status}». "
+                f"ℹ️ El pago del pedido {order.number} quedó {estado}. "
                 "Puedes generar una nueva factura desde el catálogo.",
             )
         return {"outcome": "cancelled", "status": status}

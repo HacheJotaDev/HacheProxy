@@ -61,10 +61,14 @@ STORE_PREACTIVATION = (
     "cobrado nada.\n\nPodrás completar tu compra cuando abramos oficialmente."
 )
 
+# v1.8.4 (marca blanca): el bot se presenta como VENDEDOR OFICIAL — el
+# cliente jamás percibe que hay un upstream: nada de «proveedor», «pasarela»,
+# marcas de terceros ni avisos a terceros. Toda causa real vive en el panel
+# del administrador; al cliente solo llegan explicaciones de tienda oficial.
 PROVIDER_UNAVAILABLE = (
     "⚠️ <b>No hemos podido procesar tu pago ahora mismo.</b>\n\n"
     "Tu pedido quedó cancelado y no se ha cobrado nada. "
-    "Inténtalo de nuevo en unos minutos."
+    "Inténtalo de nuevo en unos minutos; si continúa, escríbenos al contacto."
 )
 
 # ------------------------------------------------------------------ contacto
@@ -84,21 +88,22 @@ FACTURA_NOTE = "El pago será verificado antes de procesar tu pedido."
 # v1.6.2: corto y profesional, sin tecnicismos («incidente») para el cliente.
 ERROR_GENERIC = "⚠️ Algo salió mal. Inténtalo de nuevo en unos minutos."
 
-# v1.6.1: la pasarela rechazó la SOLICITUD (HTTP 4xx, p. ej. un campo no
-# admitido). Distinto de una caída: nada de «pasarela no disponible» aquí.
+# v1.8.4 (marca blanca): la causa exacta vive en el panel del administrador;
+# el cliente recibe la explicación natural de una tienda oficial.
 PAYMENT_REQUEST_INVALID = (
-    "🚫 La pasarela de pagos rechazó la solicitud de pago.\n\n"
-    "El pedido quedó cancelado y no se ha cobrado nada. El administrador "
-    "fue avisado con la causa exacta; inténtalo de nuevo más tarde."
+    "🚫 <b>No hemos podido iniciar tu pago.</b>\n\n"
+    "Tu pedido quedó cancelado y no se ha cobrado nada. "
+    "Inténtalo de nuevo en unos minutos; si continúa, escríbenos al contacto."
 )
 
-# v1.1.1: la pasarela rechazó la factura (p. ej. HTTP 403 por credenciales o
-# entorno). Al cliente se le explica QUÉ pasó y en qué estado queda su pedido,
-# sin detalles técnicos ni credenciales; el diagnóstico completo va al admin.
+# v1.1.1 → v1.8.4 (marca blanca): al cliente se le explica QUÉ pasó y en qué
+# estado queda su pedido con lenguaje de tienda oficial («el pago», nunca
+# «pasarela», «proveedor» ni marcas de terceros); el diagnóstico completo va
+# al panel del administrador.
 PAYMENT_GATEWAY_UNAVAILABLE = (
-    "⚠️ La pasarela de pagos no está disponible en este momento.\n\n"
-    "Tu pedido quedó <b>cancelado</b> y no se ha cobrado nada. Ya puedes "
-    "repetir la compra: se generará una cotización nueva."
+    "⚠️ <b>El pago no está disponible en este momento.</b>\n\n"
+    "Tu pedido quedó <b>cancelado</b> y no se ha cobrado nada. Puedes repetir "
+    "la compra en unos minutos: se generará una cotización nueva."
 )
 
 ERROR_RATE_LIMIT = "⏳ Demasiadas solicitudes seguidas. Espera unos segundos."

@@ -159,7 +159,7 @@ async def test_low_balance_alert(env):
     env.hp.balance_cents = 500  # < umbral 1000
     report = await reconciler.tick()
     assert report["balance"]["ok"] is True
-    assert any("SALDO DEL PROVEEDOR INSUFICIENTE" in m.upper() for m in env.notifier.admin_messages)
+    assert any("STOCK OPERATIVO INSUFICIENTE" in m.upper() for m in env.notifier.admin_messages)
     # no vuelve a alertar hasta restaurarse
     env.notifier.admin_messages.clear()
     await reconciler.tick()

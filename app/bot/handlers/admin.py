@@ -163,13 +163,14 @@ async def _dashboard(bundle) -> tuple[str, InlineKeyboardMarkup]:
     if not live:
         shop_state = "⛔ Pausada — no se aceptan pedidos"
     elif mock_provider:
-        shop_state = "⚠️ Vendiendo en modo DEMO (proveedor simulado)"
+        # v1.8.4 (marca blanca): sin la palabra «proveedor» ni en el panel.
+        shop_state = "⚠️ Vendiendo en modo DEMO (catálogo simulado)"
     else:
         shop_state = "✅ Vendiendo normalmente"
     if balance is not None and balance < threshold:
-        saldo = f"Saldo del proveedor: {fmt_usd(balance)} ⚠️ (mínimo {fmt_usd(threshold)})"
+        saldo = f"Stock operativo: {fmt_usd(balance)} ⚠️ (mínimo {fmt_usd(threshold)})"
     else:
-        saldo = f"Saldo del proveedor: {fmt_usd(balance) if balance is not None else '—'} ✅"
+        saldo = f"Stock operativo: {fmt_usd(balance) if balance is not None else '—'} ✅"
     tienda = box("🚦 Tienda", [
         f"Estado: {shop_state}",
         f"Versión: v{updater.local_version()}",

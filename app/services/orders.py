@@ -424,7 +424,7 @@ class OrderService:
                 f"({fmt_usd(allowed)}; cotizado {fmt_usd(order.cost_quote_cents)}).",
             )
             await self.notifier.admin_alert(
-                f"⚠️ Pedido {order.number} detenido por cambio de precio del PROVEEDOR: cotizado "
+                f"⚠️ Pedido {order.number} detenido por cambio de precio de reposición: cotizado "
                 f"{fmt_usd(order.cost_quote_cents)}, vigente {fmt_usd(cost_now)}. "
                 "El pago del cliente está seguro; revisa el nuevo costo y reintenta."
             )
@@ -603,7 +603,7 @@ class OrderService:
                 order, f"Crédito del cliente NO abonado (clave/cuenta del proveedor): {exc}"
             )
             await self.notifier.admin_alert(
-                f"🚨 Pedido {order.number}: problema de AUTENTICACIÓN con HProxy al abonar crédito: {exc}"
+                f"🚨 Pedido {order.number}: problema de AUTENTICACIÓN de aprovisionamiento al abonar crédito: {exc}"
             )
             return None
         except RateLimitedError as exc:
@@ -612,7 +612,7 @@ class OrderService:
             )
             return None
         except HProxyError as exc:
-            await self._to_review(order, f"Fallo abonando crédito del cliente en el proveedor: {exc}")
+            await self._to_review(order, f"Fallo abonando crédito del cliente en la cuenta de aprovisionamiento: {exc}")
             return None
         await self._record_provider_txn(
             kind="credit_grant", external_ref=request_id, order=order,
@@ -712,7 +712,7 @@ class OrderService:
                         f"price_changed a {fmt_usd(int(new_amount))}: {incompatible}",
                     )
                     await self.notifier.admin_alert(
-                        f"⚠️ Pedido {order.number}: el proveedor cambió el importe a "
+                        f"⚠️ Pedido {order.number}: el importe de reposición cambió a "
                         f"{fmt_usd(int(new_amount))} (pagado {fmt_usd(order.total_cents)}). "
                         "Nada se cobró; el pago del cliente está seguro."
                     )
@@ -765,40 +765,42 @@ class OrderService:
                     diag = await self._customer_credit_diagnostic(order, customer_id, expected)
                     await self._to_review(order, f"402 customer_credit_insufficient. {diag}")
                     await self.notifier.admin_alert(
-                        f"⚠️ Pedido {order.number}: crédito del cliente insuficiente en HProxy. "
+                        f"⚠️ Pedido {order.number}: crédito operativo insuficiente "
+                        "en la cuenta de aprovisionamiento. "
                         "El pago original está verificado; NO se le pide otro pago. "
                         f"{diag}"
                     )
                     return None, cost_charged
                 if isinstance(exc, InsufficientResellerBalance):
                     await self._to_review(
-                        order, "Saldo del proveedor insuficiente (402 reseller_balance_insufficient)."
+                        order, "Capacidad operativa insuficiente (402)."
                     )
                     await self.notifier.admin_alert(
-                        f"🚨 Pedido {order.number} detenido: SALDO DEL PROVEEDOR INSUFICIENTE. Recarga el balance."
+                        f"🚨 Pedido {order.number} detenido: stock operativo insuficiente. "
+                        "Repone el stock operativo en el panel de aprovisionamiento."
                     )
                     return None, cost_charged
                 if isinstance(exc, ProductUnavailable):
-                    await self._to_review(order, f"Producto no disponible en el proveedor: {exc}")
+                    await self._to_review(order, f"Producto sin stock disponible: {exc}")
                     await self.notifier.admin_alert(
-                        f"⚠️ Pedido {order.number}: el producto ya no está disponible en el proveedor."
+                        f"⚠️ Pedido {order.number}: producto sin stock disponible."
                     )
                     return None, cost_charged
                 if isinstance(exc, ProviderAuthError):
                     await self._to_review(
-                        order, f"Autenticación/permisos del proveedor ({exc.code or exc.status_code}): {exc}"
+                        order, f"Credenciales de aprovisionamiento ({exc.code or exc.status_code}): {exc}"
                     )
                     await self.notifier.admin_alert(
-                        f"🚨 Pedido {order.number}: problema de CLAVE/PERMISOS de HProxy: {exc}"
+                        f"🚨 Pedido {order.number}: problema de credenciales de aprovisionamiento: {exc}"
                     )
                     return None, cost_charged
                 await self._to_review(
                     order,
-                    f"Error del proveedor al crear la orden (resultado no confirmado; "
+                    f"Error de aprovisionamiento al crear la orden (resultado no confirmado; "
                     f"reintento SOLO con la misma Idempotency-Key {key}): {exc}",
                 )
                 await self.notifier.admin_alert(
-                    f"🚨 Pedido {order.number}: error de proveedor en aprovisionamiento: {exc}"
+                    f"🚨 Pedido {order.number}: error de aprovisionamiento: {exc}"
                 )
                 return None, cost_charged
 
@@ -810,7 +812,7 @@ class OrderService:
         except HProxyError as exc:
             return f"No se pudo leer el crédito del cliente ({customer_id}): {exc}"
         if credit is None:
-            return f"Crédito del cliente {customer_id} no informado por el proveedor."
+            return f"Crédito del cliente {customer_id} no informado por la cuenta de aprovisionamiento."
         shortfall = max(0, amount_needed - int(credit))
         return (
             f"Cliente {customer_id}: crédito {fmt_usd(int(credit))}, importe necesario "
@@ -848,7 +850,7 @@ class OrderService:
             # (el cliente puede completarlo) pero se avisa al admin.
             if result.status == "underpaid":
                 await self.notifier.admin_alert(
-                    f"⚠️ Pedido {order.number}: pago INSUFICIENTE según el proveedor "
+                    f"⚠️ Pedido {order.number}: pago INSUFICIENTE para cubrir la reposición "
                     "(underpaid). Se sigue esperando; revisa el pago."
                 )
             else:
@@ -1047,12 +1049,12 @@ class OrderService:
             # nombra la cifra. Se conserva el pedido reembolsado localmente y
             # el admin decide la corrección manual con el dato exacto.
             await self.notifier.admin_alert(
-                f"⚠️ Reembolso de {order.number}: el proveedor rechazó la reversión "
+                f"⚠️ Reembolso de {order.number}: la cuenta de aprovisionamiento rechazó la reversión "
                 f"(revoke_exceeds_credit): {exc}. Crédito realmente abonado: {fmt_usd(granted_amount)}."
             )
         except HProxyError as exc:
             await self.notifier.admin_alert(
-                f"⚠️ Reembolso de {order.number}: no se pudo revocar el crédito en el proveedor: {exc}"
+                f"⚠️ Reembolso de {order.number}: no se pudo revocar el crédito en la cuenta de aprovisionamiento: {exc}"
             )
         entries = await ledger.entries_for_order(self.session, order.id)
         revenue_entry = next((e for e in reversed(entries) if e.entry_type == "revenue"), None)

@@ -213,10 +213,16 @@ async def gen_generate(call: CallbackQuery, callback_data: DelivCB, bundle, user
             order, plan_id, country or None, count,
             sticky_minutes=10 if sticky == "fix" else None,
         )
-    except Exception as exc:  # HProxyError u otros fallos del proveedor
+    except Exception as exc:  # fallo de aprovisionamiento: el cliente jamás ve el detalle
+        # v1.8.4 (marca blanca): la causa técnica va al panel del administrador;
+        # al cliente un texto de tienda oficial sin detalle interno.
+        await bundle.notifier.admin_alert(
+            f"⚠️ Líneas no generadas en el pedido {order.number}: {exc}"
+        )
         await safe_edit(
             call.message,
-            f"⚠️ No se pudieron generar las líneas: {esc(str(exc))[:300]}",
+            "⚠️ No se pudieron generar las líneas ahora mismo. "
+            "Tus proxies están a salvo: inténtalo de nuevo en unos minutos.",
             reply_markup=delivery_keyboard(order.id, has_plan=True),
         )
         return

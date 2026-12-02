@@ -2,6 +2,57 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.8.4] — 2026-12-02
+
+**Marca blanca: el bot habla como VENDEDOR OFICIAL**, tras el reporte del
+propietario con el episodio real de un cobro bloqueado: «mejóralo, que no
+se note que el bot es un revendedor de proxies… hazlo como si fuera
+vendedor oficial». Nada — ni pantalla, ni notificación, ni ficha — puede
+delatar que hay un upstream detrás de la tienda.
+
+### Cambiado
+- **Textos de fallo de pago (cliente):** fuera «pasarela de pagos», «el
+  administrador fue avisado con la causa exacta» y «el proveedor detecta
+  la transacción». El cliente recibe lenguaje de tienda oficial («No
+  hemos podido iniciar tu pago», «El pago no está disponible en este
+  momento», «se detecte tu transacción en la red»), siempre con la
+  garantía «no se ha cobrado nada» y la salida natural al contacto.
+- **Fichas de pedido:** `fmt_order` ya NO imprime `review_reason` ni
+  `failure_reason` — podían contener literalmente «Saldo del proveedor
+  insuficiente (402 reseller_balance_insufficient)». El cliente ve el
+  estado limpio y, si el pedido está en revisión, UNA línea amable («Tu
+  caso está siendo revisado por el equipo»). El motivo completo sigue
+  vivo en la base de datos y en el panel del administrador.
+- **Entrega:** fuera el identificador de plan del upstream y el volcado
+  crudo `<pre>` de formatos inesperados; ahora, texto de tienda con
+  salida a contacto. Las líneas siguen viajando en su propio `<code>`
+  copiable (v1.8.3 intacto).
+- **Cotización:** la nota interna del motor de precios
+  (`precio_ajustado_al_suelo`) se muestra traducida («Precio promocional
+  aplicado»); notas internas sin traducción NO se muestran.
+- **Alertas al titular (notificador):** todo el canal de alertas habla el
+  idioma de una tienda oficial, conservando cada número operativo:
+  «⛔ VENTA EN PAUSA TEMPORALMENTE: stock operativo insuficiente…» en vez
+  de «el saldo del proveedor no cubre…», «procesador de pagos» en vez de
+  marcas de terceros, «stock operativo / aprovisionamiento / reposición»
+  en vez de «proveedor» (dashboard incluido: «Stock operativo»).
+- **Generación de líneas:** si el aprovisionamiento falla, el cliente ve
+  «Tus proxies están a salvo: inténtalo de nuevo en unos minutos» (sin
+  la excepción cruda); la causa exacta llega al administrador.
+- **Estados de pago crudos traducidos al cliente** («quedó expirado /
+  fallido» en vez del estado en inglés de la pasarela).
+
+### Añadido
+- **Guard de marca blanca (`tests/unit/test_v184_white_label.py`):**
+  barrido AST de TODAS las llamadas al notificador (admin_alert,
+  user_message y admin_detail) en payments, orders, scheduler,
+  error_handling, purchase y products — ninguna cadena literal puede
+  contener «proveedor», «pasarela», «NOWPayments», «HProxy», «reseller»
+  ni «saldo» (solo se toleran nombres de variables de configuración en
+  MAYÚSCULAS_CON_GUIONES). Además: textos del cliente, respuestas canned
+  de soporte/suspensión, ficha de pedido, cotización y entrega quedan
+  auditados contra la misma lista prohibida.
+
 ## [1.8.3] — 2026-12-02
 
 **Panel que cuadra + proxy copiable con `<code>` + 🛡 premium (ID nuevo)

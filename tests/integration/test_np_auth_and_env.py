@@ -77,7 +77,8 @@ async def test_403_invalid_api_key_regresion(env, monkeypatch):
     await _buy_flow(client)
 
     # El cliente recibe un mensaje comprensible, no «error inesperado»
-    assert "pasarela de pagos no está disponible" in client.text()
+    # v1.8.4 (marca blanca): «el pago», nunca «pasarela de pagos».
+    assert "El pago no está disponible en este momento" in client.text()
     assert "cancelado" in client.text()
     # Sin detalles técnicos ni credenciales en la pantalla del cliente
     assert "403" not in client.text()

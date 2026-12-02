@@ -453,10 +453,9 @@ async def _create_order_and_invoice(
         await _abort_order_after_invoice_failure(
             bundle, order, user,
             admin_detail=(
-                f"HTTP {exc.status_code} al crear la factura · entorno configurado: "
-                f"{exc.environment}. La clave API puede pertenecer a otro entorno de "
-                "NOWPayments (revisa NOWPAYMENTS_SANDBOX y verifica con "
-                "Mantenimiento → Probar credenciales)."
+                f"HTTP {exc.status_code} al crear el pago · entorno configurado: "
+                f"{exc.environment}. La clave API puede pertenecer a otro entorno "
+                "(revisa NOWPAYMENTS_SANDBOX y prueba credenciales en Mantenimiento)."
             ),
         )
         await state.clear()
@@ -480,7 +479,7 @@ async def _create_order_and_invoice(
         logger.warning("Factura bloqueada por el proveedor: %s", exc)
         await _abort_order_after_invoice_failure(
             bundle, order, user,
-            admin_detail=f"Factura bloqueada por saldo/verificación del proveedor: {esc(str(exc))}",
+            admin_detail=f"Verificación previa al cobro falló: {esc(str(exc))}",
         )
         await state.clear()
         await safe_edit(call.message, texts.PROVIDER_UNAVAILABLE, reply_markup=back_home())
@@ -493,7 +492,7 @@ async def _create_order_and_invoice(
         logger.warning("Factura rechazada por solicitud inválida: %s", exc)
         await _abort_order_after_invoice_failure(
             bundle, order, user,
-            admin_detail=f"SOLICITUD inválida (HTTP {exc.status_code}) al crear la factura: {exc}",
+            admin_detail=f"El procesador de pagos rechazó la solicitud (HTTP {exc.status_code}): {esc(str(exc))}",
         )
         await state.clear()
         await safe_edit(call.message, texts.PAYMENT_REQUEST_INVALID, reply_markup=back_home())
@@ -505,7 +504,7 @@ async def _create_order_and_invoice(
         logger.warning("Factura rechazada por la pasarela: %s", exc)
         await _abort_order_after_invoice_failure(
             bundle, order, user,
-            admin_detail=f"La pasarela rechazó la factura: {esc(str(exc))}",
+            admin_detail=f"El procesador de pagos rechazó la operación: {esc(str(exc))}",
         )
         await state.clear()
         await safe_edit(call.message, texts.PAYMENT_GATEWAY_UNAVAILABLE, reply_markup=back_home())
@@ -514,7 +513,7 @@ async def _create_order_and_invoice(
     except Exception:
         logger.exception("Error inesperado al crear pedido")
         await _abort_order_after_invoice_failure(
-            bundle, order, user, admin_detail="Error inesperado durante la facturación (ver logs)."
+            bundle, order, user, admin_detail="Error inesperado al procesar el pago (ver logs)."
         )
         await state.clear()
         await safe_edit(call.message, texts.ERROR_GENERIC, reply_markup=back_home())
@@ -547,7 +546,7 @@ async def _abort_order_after_invoice_failure(bundle, order, user, admin_detail: 
     from app.services import audit
 
     cancelled = await bundle.orders.cancel_pending(
-        order, "Factura rechazada por la pasarela de pagos.", actor="system"
+        order, "Pago no procesado.", actor="system"
     )
     await audit.log(
         bundle.session, "order.aborted_invoice_failure",
@@ -556,9 +555,11 @@ async def _abort_order_after_invoice_failure(bundle, order, user, admin_detail: 
     )
     # v1.6.1: el notificador envía TEXTO PLANO (sin parse_mode): las
     # etiquetas HTML se verían literalmente. Sin <b>, sin esc() de HTML.
+    # v1.8.4 (marca blanca): la alerta habla como tienda oficial — «procesador
+    # de pagos», sin marcas de terceros ni «proveedor».
     detail = admin_detail[:500]
     await bundle.notifier.admin_alert(
-        f"⚠️ Factura rechazada por NOWPayments en el pedido {order.number} "
+        f"⚠️ Pago no aprobado en el pedido {order.number} "
         f"de @{user.username or user.telegram_id}.\n"
         f"{detail}\n"
         "El pedido quedó cancelado y el cliente fue informado; nada se ha cobrado."
@@ -574,7 +575,7 @@ async def check_payment(call: CallbackQuery, callback_data: PayCB, bundle, user)
     if order is None:
         await call.answer("El pedido no se encontró o ya no es tuyo.", show_alert=True)
         return
-    await call.answer("Consultando NOWPayments…")
+    await call.answer("Verificando tu pago…")
     outcome = await bundle.payments.check_order_payment(order)
     # recarga la orden por si cambió de estado
     order = await bundle.orders.get_for_user(user.id, callback_data.order_id)
@@ -588,7 +589,7 @@ async def check_payment(call: CallbackQuery, callback_data: PayCB, bundle, user)
         # sin actividad de pago. Un fallo de la pasarela tiene su propio texto.
         "sin_payment_id": "⏳ Todavía no consta actividad de pago. Si ya pagaste, "
                           "inténtalo de nuevo en unos minutos: la actualización "
-                          "llega en cuanto el proveedor detecta la transacción.",
+                          "llega en cuanto se detecte tu transacción en la red.",
         # v1.6.6 (BUG-03): un fallo de comunicación (401 sin JWT, 429, red,
         # timeout, error del proveedor) JAMÁS se presenta como «no hay actividad»:
         # el cliente no debe volver a pagar por un error de verificación.

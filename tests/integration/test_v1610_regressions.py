@@ -208,7 +208,7 @@ async def test_05_colision_de_request_id_lleva_a_revision_con_diagnostico(env):
         collisions = [t for t in env.hp._credit_movements.values()
                       if t["direction"] == "grant" and t["amount_cents"] == 999]
         assert len(collisions) == 1  # la colisión NO se replicó
-        assert any("crédito del cliente insuficiente" in m for m in env.notifier.admin_messages)
+        assert any("crédito operativo insuficiente" in m for m in env.notifier.admin_messages)
 
 
 # ─────────────── 6) price_changed seguido de cotización válida (BUG-03) ───────────────
@@ -261,7 +261,7 @@ async def test_07_price_changed_incompatible_va_a_revision_sin_cobrar(env):
         # El único abono es el de 50c ANTES del price_changed: respaldado por
         # el pago real (50c). Jamás se abonan los 90c no pagados.
         assert [g["amount_cents"] for g in grants] == [50]
-        assert any("cambió el importe" in m for m in env.notifier.admin_messages)
+        assert any("importe de reposición cambió" in m for m in env.notifier.admin_messages)
 
 
 # ───────────────────── 8) error sin estructura válida (BUG-06/BUG-07) ─────────────────────
@@ -331,8 +331,8 @@ async def test_10_reseller_balance_insufficient_pedido_recuperable(env):
     async with env.sm() as session:
         order = await session.get(Order, oid)
         assert order.status == "review"
-        assert "SALDO DEL PROVEEDOR INSUFICIENTE" in (order.review_reason or "").upper()
-        assert any("SALDO DEL PROVEEDOR INSUFICIENTE" in m.upper()
+        assert "CAPACIDAD OPERATIVA INSUFICIENTE" in (order.review_reason or "").upper()
+        assert any("STOCK OPERATIVO INSUFICIENTE" in m.upper()
                    for m in env.notifier.admin_messages)
     # Recarga → reintento → completo (el grant fue idempotente: skip por saldo).
     env.hp.balance_cents = 50_000
@@ -361,7 +361,7 @@ async def test_11_respuesta_perdida_tras_aplicar_credito(env):
     async with env.sm() as session:
         order = await session.get(Order, oid)
         assert order.status == "review"
-        assert "crédito del cliente en el proveedor" in (order.review_reason or "")
+        assert "crédito del cliente en la cuenta de aprovisionamiento" in (order.review_reason or "")
     assert env.hp._customer_credit[_customer_id(env, 621)] == 50  # SÍ se aplicó remotamente
     # Reintento: el crédito ya cubre el importe → skip → completa.
     assert await _retry(env, oid) is True

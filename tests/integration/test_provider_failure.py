@@ -25,13 +25,13 @@ async def test_provider_failure_goes_to_review_no_blind_retry(env):
     async with env.sm() as session:
         order = (await session.execute(select(Order))).scalar_one()
         assert order.status == "review"
-        assert "proveedor" in (order.review_reason or "").lower()
+        assert "aprovisionamiento" in (order.review_reason or "").lower()
         # El dinero del cliente no se pierde: el crédito quedó abonado y hay alerta
         grants = [t for t in env.hp._credit_movements.values() if t["direction"] == "grant"]
         assert len(grants) == 1
         # Nada se compró a ciegas: ninguna orden remota ni clave nueva.
         assert len(env.hp._orders) == 0
-        assert any("error de proveedor" in m.lower() for m in env.notifier.admin_messages)
+        assert any("error de aprovisionamiento" in m.lower() for m in env.notifier.admin_messages)
 
 
 @pytest.mark.asyncio
@@ -164,8 +164,8 @@ async def test_insufficient_provider_balance(env):
         assert pay_rows == []
         order = await session.get(Order, paid_id)
         assert order.status == "review"
-        assert "SALDO DEL PROVEEDOR INSUFICIENTE" in (order.review_reason or "").upper()
-        assert any("SALDO DEL PROVEEDOR INSUFICIENTE" in m.upper() for m in env.notifier.admin_messages)
+        assert "CAPACIDAD OPERATIVA INSUFICIENTE" in (order.review_reason or "").upper()
+        assert any("STOCK OPERATIVO INSUFICIENTE" in m.upper() for m in env.notifier.admin_messages)
 
 
 @pytest.mark.asyncio

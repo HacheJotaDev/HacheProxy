@@ -95,7 +95,7 @@ async def test_saldo_insuficiente_no_se_genera_factura(env, monkeypatch):
         await session.commit()
 
     assert await _payments_of(env, order.id) == []
-    blocked = [a for a in env.notifier.admin_messages if "VENTA BLOQUEADA" in a]
+    blocked = [a for a in env.notifier.admin_messages if "VENTA EN PAUSA" in a]
     assert len(blocked) == 1
     async with env.sm() as session:
         actions = [

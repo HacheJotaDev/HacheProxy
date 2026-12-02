@@ -169,6 +169,13 @@ def fmt_product_card(p: Product, mock: bool = False, unit_price_cents: int | Non
     return "\n".join(x for x in lines if x)
 
 
+# v1.8.4 (marca blanca): traducción comercial de las notas internas del motor
+# de precios. Solo se muestran las notas que tienen traducción definida.
+NOTAS_COMERCIALES = {
+    "precio_ajustado_al_suelo": "Precio promocional aplicado",
+}
+
+
 def fmt_quote(q: Quote, product_name: str) -> str:
     """v1.6.2: cotización minimal — el resumen natural de un checkout:
     producto, cantidad, país/periodo y total. Sin datos técnicos internos
@@ -186,13 +193,24 @@ def fmt_quote(q: Quote, product_name: str) -> str:
     lines.append(f"💰 Total: <b>{fmt_usd(q.total_cents)} USD</b>")
     if q.notes:
         lines.append("")
-        lines.append(f"<i>{esc(', '.join(q.notes))}</i>")
+        # v1.8.4 (marca blanca): las notas internas del motor de precios
+        # (códigos como «precio_ajustado_al_suelo») se traducen a lenguaje de
+        # tienda oficial; cualquier nota desconocida NO se muestra.
+        notas = [NOTAS_COMERCIALES[n] for n in q.notes if n in NOTAS_COMERCIALES]
+        if notas:
+            lines.append(f"<i>{esc(', '.join(notas))}</i>")
     return "\n".join(lines)
 
 
 def fmt_order(order: Order, include_status: bool = True, product_name: str | None = None) -> str:
-    """v1.5.0: muestra el NOMBRE comercial del producto (antes el id técnico
-    del proveedor, p. ej. «residential-lite», orientado al administrador)."""
+    """v1.5.0: muestra el NOMBRE comercial del producto.
+
+    v1.8.4 (marca blanca): los motivos internos (`review_reason`,
+    `failure_reason`) YA NO se muestran al cliente — pueden contener la
+    causa operativa real (aprovisionamiento, capacidad) que delataría el
+    modelo del negocio. El cliente ve el estado limpio (⏳/🔍/✅) y el
+    motivo completo sigue vivo en la base de datos y en el panel admin.
+    """
     lines = []
     if include_status:
         lines.append(f"{STATUS_LABELS.get(order.status, order.status)}")
@@ -207,10 +225,9 @@ def fmt_order(order: Order, include_status: bool = True, product_name: str | Non
         lines.append(f"· País: {esc(order.country)}")
     if order.period_days:
         lines.append(f"· Periodo: {order.period_days} días")
-    if order.review_reason:
-        lines.append(f"· Revisión: {esc(order.review_reason)}")
-    if order.failure_reason:
-        lines.append(f"· Detalle: {esc(order.failure_reason)}")
+    if order.status == "review":
+        lines.append("· Tu caso está siendo revisado por el equipo: te "
+                     "avisaremos en cuanto esté resuelto.")
     return "\n".join(lines)
 
 
@@ -255,6 +272,9 @@ def fmt_factura(order: Order, payment, product_name: str | None = None) -> str:
 
 
 def fmt_delivery(order: Order, result: dict | None) -> str:
+    """v1.8.4 (marca blanca): la entrega muestra SOLO lo que el cliente
+    necesita usar (líneas, GB, notas propias del negocio). Nada de
+    identificadores del upstream (plan_id) ni volcados crudos de datos."""
     header = f"<b>🛡 Entrega del pedido {esc(order.number)}</b>\n"
     if not result:
         return header + "\nEl pedido no tiene entrega registrada todavía."
@@ -263,7 +283,6 @@ def fmt_delivery(order: Order, result: dict | None) -> str:
         lines = [header, "", box("⚡ Plan activo", [
             f"Producto: {order.quantity} {esc(order.unit_label)}",
             f"GB restantes: {result['gb_left']}" if result.get("gb_left") is not None else "GB: sincronizando",
-            f"Plan: <code>{esc(result.get('plan_id') or 'pendiente')}</code>",
         ] + ([f"Nota: {esc(result['note'])}"] if result.get("note") else []))]
         lines += [
             "",
@@ -283,7 +302,12 @@ def fmt_delivery(order: Order, result: dict | None) -> str:
         return "\n".join(lines)
     if kind == "pending_delivery":
         return header + "\n⏳ Entrega en preparación; recibirás una notificación cuando esté lista."
-    return header + "\n<pre>" + esc(str(result)[:1500]) + "</pre>"
+    # v1.8.4 (marca blanca): un formato inesperado nunca viaja crudo al chat
+    # del cliente (podría exponer identificadores internos): texto de tienda.
+    return header + (
+        "\n⚠️ Tu entrega quedó registrada pero necesita una revisión manual: "
+        "escríbenos al contacto y la resolveremos de inmediato."
+    )
 
 
 def _texto_de_linea(line) -> str:
